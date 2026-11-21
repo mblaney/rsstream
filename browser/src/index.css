@@ -1,20 +1,3 @@
-body {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
-  font-family: Roboto;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  overscroll-behavior: none;
-}
-
-html,
-body,
-#root {
-  height: 100vh;
-  overscroll-behavior-y: none;
-}
-
 img {
   border-style: none;
   height: auto;

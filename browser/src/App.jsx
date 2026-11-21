@@ -14,6 +14,7 @@ import {
   ResetPassword,
   UpdatePassword,
   useAccountSync,
+  baseStyleOverrides,
 } from "@mblaney/holster-browser"
 import Display from "./components/Display"
 import DebugPanel from "./components/DebugPanel"
@@ -122,6 +123,9 @@ const App = () => {
           },
         },
         components: {
+          MuiCssBaseline: {
+            styleOverrides: {...baseStyleOverrides},
+          },
           MuiDivider: {
             styleOverrides: {
               root: {
