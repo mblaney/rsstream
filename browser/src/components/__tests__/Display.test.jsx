@@ -7,7 +7,7 @@ import {
   vi,
   beforeAll,
 } from "vitest"
-import {render, screen, waitFor} from "@testing-library/react"
+import {render, waitFor} from "@testing-library/react"
 import Display from "../Display"
 import {createTestUser} from "../../__tests__/setup"
 

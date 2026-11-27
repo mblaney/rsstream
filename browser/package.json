@@ -5,7 +5,7 @@
   "dependencies": {
     "@emotion/react": "^11.11.1",
     "@emotion/styled": "^11.11.0",
-    "@mblaney/holster": "^3.0.0",
+    "@mblaney/holster": "^3.0.1",
     "@mblaney/holster-browser": "^2.1.0",
     "@mui/icons-material": "^5.14.16",
     "@mui/material": "^5.14.16",
@@ -31,7 +31,8 @@
     "start": "vite",
     "build": "./build_date.sh && vite build",
     "test": "vitest --run",
-    "test:ui": "vitest --ui"
+    "test:ui": "vitest --ui",
+    "lint": "eslint ."
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
@@ -41,8 +42,8 @@
     "@vitejs/plugin-react": "^4.3.1",
     "@vitest/ui": "^4.1.5",
     "eslint": "^9.0.0",
+    "eslint-plugin-react": "^7.37.5",
     "eslint-plugin-react-hooks": "^5.0.0",
-    "eslint-plugin-react-refresh": "^0.4.0",
     "globals": "^15.0.0",
     "jsdom": "^22.0.0",
     "mock-socket": "^9.3.1",

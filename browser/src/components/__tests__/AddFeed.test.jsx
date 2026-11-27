@@ -11,9 +11,12 @@ function makeChain(readValue = null) {
       }
       return makeChain(readValue)
     }),
+    // Like holster, awaiting a chain gives the value read, and put without a
+    // callback returns a promise.
+    then: resolve => resolve(readValue),
     put: vi.fn((data, cb) => {
-      setTimeout(() => cb(null), 0)
-      return chain
+      if (cb) setTimeout(() => cb(null), 0)
+      return Promise.resolve()
     }),
   }
   return chain

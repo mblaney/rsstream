@@ -62,28 +62,22 @@ const AddFeed = ({user, host, code, debugMode}) => {
     }
     setMessage("Adding feed...")
 
-    const account = await new Promise(res => {
-      user.get([host, "accounts"]).next(code, res)
-    })
+    const account = await user.get([host, "accounts"]).next(code)
     if (!account) {
       if (!calledFromList) setDisabledButton(false)
       setMessage("Account not found. Please try logging in again")
       return false
     }
-    if (account.subscribed === account.feeds) {
+    if (account.subscribed >= account.feeds) {
       if (!calledFromList) setDisabledButton(false)
       setMessage(`Account currently has a limit of ${account.feeds} feeds`)
       return false
     }
 
-    const feed = await new Promise(res => {
-      user.get([host, "feeds"]).next(targetUrl, res)
-    })
+    const feed = await user.get([host, "feeds"]).next(targetUrl)
 
     if (feed && feed.title) {
-      const userFeed = await new Promise(res => {
-        user.get("public").next("feeds").next(targetUrl, res)
-      })
+      const userFeed = await user.get("public").next("feeds").next(targetUrl)
       if (userFeed && userFeed.title) {
         if (!calledFromList) {
           setDisabledButton(false)
@@ -99,10 +93,9 @@ const AddFeed = ({user, host, code, debugMode}) => {
         language: feed.language,
         image: feed.image,
       }
-      const err = await new Promise(res => {
-        user.get("public").next("feeds").next(targetUrl).put(data, res)
-      })
-      if (err) {
+      try {
+        await user.get("public").next("feeds").next(targetUrl).put(data)
+      } catch (err) {
         if (!calledFromList) setDisabledButton(false)
         console.error(err)
         setMessage("Error adding feed")
@@ -122,11 +115,9 @@ const AddFeed = ({user, host, code, debugMode}) => {
       }
 
       if (!calledFromList) {
-        const storedResults = await new Promise(res => {
-          user.get("public").next("feeds").next(targetUrl).next("results", res)
-        })
-        if (storedResults) {
-          const otherResults = Object.entries(storedResults)
+        // The put above doesn't change results, so userFeed's are current.
+        if (userFeed?.results) {
+          const otherResults = Object.entries(userFeed.results)
             .filter(([url]) => url !== "_")
             .map(([url, name]) => ({
               url,
@@ -206,10 +197,9 @@ const AddFeed = ({user, host, code, debugMode}) => {
           data.results[f.url] = resolveName(f)
         }
       }
-      const err = await new Promise(res => {
-        user.get("public").next("feeds").next(json.add.url).put(data, res)
-      })
-      if (err) {
+      try {
+        await user.get("public").next("feeds").next(json.add.url).put(data)
+      } catch (err) {
         if (!calledFromList) setDisabledButton(false)
         setMessage("Error adding feed")
         console.error(err)

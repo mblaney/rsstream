@@ -7,7 +7,7 @@ import {
   afterEach,
   vi,
 } from "vitest"
-import {render, screen, fireEvent, waitFor} from "@testing-library/react"
+import {render, screen, fireEvent} from "@testing-library/react"
 import Feed from "../Feed"
 import {createTestUser} from "../../__tests__/setup"
 

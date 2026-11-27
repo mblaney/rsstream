@@ -57,12 +57,15 @@ let cleanupTimer = null
 
 // Application-level caching and deduplication
 
-// Request deduplication - prevent duplicate requests for same item
+// Request deduplication - maps each item being processed to its start time
 const pendingRequests = new Map()
 
-// Content hash cache to avoid processing unchanged data (2-week TTL matching item age limit)
+// Items older than this are ignored and removed, and their content hashes
+// are kept for the same time.
+const TWO_WEEKS = 1209600000
+
+// Content hash cache to avoid processing unchanged data
 const contentHashCache = new Map()
-const HASH_CACHE_TTL = 1209600000 // 2 weeks TTL for content hashes
 
 // Load hash cache from disk on startup
 async function loadHashCache() {
@@ -73,7 +76,7 @@ async function loadHashCache() {
 
     for (const [key, value] of Object.entries(cached)) {
       // Only restore entries that haven't expired
-      if (now - value.timestamp <= HASH_CACHE_TTL) {
+      if (now - value.timestamp <= TWO_WEEKS) {
         contentHashCache.set(key, value)
       }
     }
@@ -132,7 +135,7 @@ setInterval(async () => {
   // Clean up expired content hash cache entries
   const hashExpiredKeys = []
   for (const [key, value] of contentHashCache.entries()) {
-    if (now - value.timestamp > HASH_CACHE_TTL) {
+    if (now - value.timestamp > TWO_WEEKS) {
       hashExpiredKeys.push(key)
     }
   }
@@ -140,8 +143,8 @@ setInterval(async () => {
 
   // Clean up stale pending requests (over 10 minutes old)
   const staleKeys = []
-  for (const [key, value] of pendingRequests.entries()) {
-    if (now - value.startTime > 600000) {
+  for (const [key, startTime] of pendingRequests.entries()) {
+    if (now - startTime > 600000) {
       staleKeys.push(key)
     }
   }
@@ -245,9 +248,7 @@ app.post("/add-feed", async (req, res) => {
     return
   }
 
-  const account = await new Promise(resolve => {
-    user.get("accounts").next(code, resolve)
-  })
+  const account = await user.get("accounts").next(code)
   if (!account) {
     res.status(404).send({error: "Account not found"})
     return
@@ -259,7 +260,7 @@ app.post("/add-feed", async (req, res) => {
     return
   }
 
-  if (account.subscribed === account.feeds) {
+  if (account.subscribed >= account.feeds) {
     res
       .status(400)
       .send(`Account currently has a limit of ${account.feeds} feeds`)
@@ -275,29 +276,12 @@ app.post("/add-feed", async (req, res) => {
       image: "",
       subscriber_count: 1,
     }
-    user
-      .get("feeds")
-      .next(url)
-      .put(data, err => {
-        if (err) {
-          console.log(err)
-          res.status(500).send("Error saving feed")
-          return
-        }
-
-        user
-          .get("accounts")
-          .next(code)
-          .put({subscribed: account.subscribed + 1}, err => {
-            if (err) {
-              console.log(err)
-              res.status(500).send("Error adding to account subscribed")
-              return
-            }
-
-            res.send({add: {url, title: url}})
-          })
-      })
+    await user.get("feeds").next(url).put(data)
+    await user
+      .get("accounts")
+      .next(code)
+      .put({subscribed: account.subscribed + 1})
+    res.send({add: {url, title: url}})
     return
   }
 
@@ -361,29 +345,12 @@ app.post("/add-feed", async (req, res) => {
       image: feed.add.image ?? "",
       subscriber_count: 1,
     }
-    user
-      .get("feeds")
-      .next(feed.add.url)
-      .put(data, err => {
-        if (err) {
-          console.log(err)
-          res.status(500).send("Error saving feed")
-          return
-        }
-
-        user
-          .get("accounts")
-          .next(code)
-          .put({subscribed: account.subscribed + 1}, err => {
-            if (err) {
-              console.log(err)
-              res.status(500).send("Error adding to account subscribed")
-              return
-            }
-
-            res.send(feed)
-          })
-      })
+    await user.get("feeds").next(feed.add.url).put(data)
+    await user
+      .get("accounts")
+      .next(code)
+      .put({subscribed: account.subscribed + 1})
+    res.send(feed)
   } catch (error) {
     console.log(error)
     res.status(500).send({error: "Error adding feed"})
@@ -405,9 +372,7 @@ app.post("/add-subscriber", async (req, res) => {
     return
   }
 
-  const account = await new Promise(resolve => {
-    user.get("accounts").next(code, resolve)
-  })
+  const account = await user.get("accounts").next(code)
   if (!account) {
     res.status(404).send({error: "Account not found"})
     return
@@ -419,45 +384,29 @@ app.post("/add-subscriber", async (req, res) => {
     return
   }
 
-  if (account.subscribed === account.feeds) {
+  if (account.subscribed >= account.feeds) {
     res
       .status(400)
       .send(`Account currently has a limit of ${account.feeds} feeds`)
     return
   }
 
-  const feed = await new Promise(resolve => {
-    user.get("feeds").next(url, {".": "subscriber_count"}, resolve)
-  })
+  const feed = await user.get("feeds").next(url, {".": "subscriber_count"})
   if (!feed) {
     console.log("Feed not found for add-subscriber", url)
     res.end()
     return
   }
 
-  user
+  await user
     .get("feeds")
     .next(url)
-    .put({subscriber_count: feed.subscriber_count + 1}, err => {
-      if (err) {
-        console.log(err)
-        res.status(500).send("Error adding to feed subscriber_count")
-        return
-      }
-
-      user
-        .get("accounts")
-        .next(code)
-        .put({subscribed: account.subscribed + 1}, err => {
-          if (err) {
-            console.log(err)
-            res.status(500).send("Error adding to account subscribed")
-            return
-          }
-
-          res.end()
-        })
-    })
+    .put({subscriber_count: feed.subscriber_count + 1})
+  await user
+    .get("accounts")
+    .next(code)
+    .put({subscribed: account.subscribed + 1})
+  res.end()
 })
 
 app.post("/remove-subscriber", async (req, res) => {
@@ -475,9 +424,7 @@ app.post("/remove-subscriber", async (req, res) => {
     return
   }
 
-  const account = await new Promise(resolve => {
-    user.get("accounts").next(code, resolve)
-  })
+  const account = await user.get("accounts").next(code)
   if (!account) {
     res.status(404).send({error: "Account not found"})
     return
@@ -489,9 +436,7 @@ app.post("/remove-subscriber", async (req, res) => {
     return
   }
 
-  const feed = await new Promise(resolve => {
-    user.get("feeds").next(url, {".": "subscriber_count"}, resolve)
-  })
+  const feed = await user.get("feeds").next(url, {".": "subscriber_count"})
   if (!feed) {
     console.log("Feed not found for remove-subscriber", url)
     res.end()
@@ -504,54 +449,40 @@ app.post("/remove-subscriber", async (req, res) => {
     return
   }
 
+  // The subscriber is still removed below when the feed can't be.
   if (feed.subscriber_count === 1) {
     if (!addFeedUrl || !addFeedID || !addFeedApiKey) {
       console.log("Could not remove feed, env not set")
-      return
-    }
-
-    try {
-      const remove = await fetch(addFeedUrl, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
-        body: `id=${addFeedID}&key=${addFeedApiKey}&action=remove-feed&xmlUrl=${encodeURIComponent(url)}`,
-      })
-      if (!remove.ok) {
-        console.log("Error from", addFeedUrl, url, remove.statusText)
+    } else {
+      try {
+        const remove = await fetch(addFeedUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+          },
+          body: `id=${addFeedID}&key=${addFeedApiKey}&action=remove-feed&xmlUrl=${encodeURIComponent(url)}`,
+        })
+        if (!remove.ok) {
+          console.log("Error from", addFeedUrl, url, remove.statusText)
+        }
+      } catch (error) {
+        console.log(error)
       }
-    } catch (error) {
-      console.log(error)
     }
   }
 
-  user
+  await user
     .get("feeds")
     .next(url)
-    .put({subscriber_count: feed.subscriber_count - 1}, err => {
-      if (err) {
-        console.log(err)
-        res.status(500).send("Error removing from subscriber_count")
-        return
-      }
-
-      user
-        .get("accounts")
-        .next(code)
-        .put({subscribed: account.subscribed - 1}, err => {
-          if (err) {
-            console.log(err)
-            res.status(500).send("Error removing from account subscribed")
-            return
-          }
-
-          res.end()
-        })
-    })
+    .put({subscriber_count: feed.subscriber_count - 1})
+  await user
+    .get("accounts")
+    .next(code)
+    .put({subscribed: account.subscribed - 1})
+  res.end()
 })
 
-app.post("/private/remove-feed", (req, res) => {
+app.post("/private/remove-feed", async (req, res) => {
   if (!req.body.url) {
     res.status(400).send("url required")
     return
@@ -569,18 +500,8 @@ app.post("/private/remove-feed", (req, res) => {
     language: "",
     image: "",
   }
-  user
-    .get("feeds")
-    .next(req.body.url)
-    .put(data, err => {
-      if (err) {
-        console.log(err)
-        res.status(500).send("Error removing feed")
-        return
-      }
-
-      res.end()
-    })
+  await user.get("feeds").next(req.body.url).put(data)
+  res.end()
 })
 
 app.post("/private/add-item", async (req, res) => {
@@ -607,15 +528,14 @@ app.post("/private/add-item", async (req, res) => {
   }
 
   // Mark as processing
-  pendingRequests.set(itemKey, {startTime: now, res})
+  pendingRequests.set(itemKey, now)
   if (!user.is) {
     pendingRequests.delete(itemKey)
     res.status(500).send("Host error")
     return
   }
 
-  const twoWeeksAgo = Date.now() - 1209600000
-  if (req.body.timestamp < twoWeeksAgo) {
+  if (req.body.timestamp < now - TWO_WEEKS) {
     // Ignore items that are older than 2 weeks.
     pendingRequests.delete(itemKey)
     res.end()
@@ -639,13 +559,12 @@ app.post("/private/add-item", async (req, res) => {
 
   // Content hash cache check - avoid processing if data hasn't changed
   const contentHash = createContentHash(data)
-  const hashCacheKey = `${req.body.url}_${req.body.guid}`
-  const cachedHash = contentHashCache.get(hashCacheKey)
+  const cachedHash = contentHashCache.get(itemKey)
 
   if (
     cachedHash &&
     cachedHash.hash === contentHash &&
-    now - cachedHash.timestamp < HASH_CACHE_TTL
+    now - cachedHash.timestamp < TWO_WEEKS
   ) {
     // Content hasn't changed, skip processing
     pendingRequests.delete(itemKey)
@@ -653,8 +572,9 @@ app.post("/private/add-item", async (req, res) => {
     return
   }
 
-  // Aggressive throttling to reduce system load
-  const pendingDelay = pendingRequests.size * 200
+  // Throttle to avoid CPU spikes. Only other pending requests count, so an
+  // idle server doesn't delay items.
+  const pendingDelay = (pendingRequests.size - 1) * 200
   const systemDelay =
     processingStats.currentDelay > 0
       ? Math.min(processingStats.currentDelay, 10000)
@@ -677,7 +597,7 @@ app.post("/private/add-item", async (req, res) => {
   }
 
   // Update content hash cache for future change detection
-  contentHashCache.set(hashCacheKey, {
+  contentHashCache.set(itemKey, {
     hash: contentHash,
     timestamp: now,
   })
@@ -711,9 +631,7 @@ app.post("/private/update-feed-limit", async (req, res) => {
     return
   }
 
-  const account = await new Promise(resolve => {
-    user.get("accounts").next(code, resolve)
-  })
+  const account = await user.get("accounts").next(code)
   if (!account) {
     res.status(404).send("Account not found")
     return
@@ -723,21 +641,12 @@ app.post("/private/update-feed-limit", async (req, res) => {
     return
   }
 
-  user
-    .get("accounts")
-    .next(code)
-    .put({feeds: limit}, err => {
-      if (err) {
-        console.log(err)
-        res.status(500).send("Error updating feed limit")
-        return
-      }
-
-      res.end()
-    })
+  await user.get("accounts").next(code).put({feeds: limit})
+  res.end()
 })
 
-app.get("*", (req, res) => {
+// Express 5 needs a named wildcard, and {*splat} also matches the root path.
+app.get("/{*splat}", (req, res) => {
   res.sendFile(path.join(dirname, "../browser/build/index.html"))
 })
 
@@ -775,13 +684,8 @@ function scheduleCleanup(twoWeeksAgo) {
         removeDays.add(key)
       } catch (error) {
         console.error(`Cleanup failed for day ${key}:`, error)
-        // Re-queue for retry with exponential backoff
-        setTimeout(() => {
-          if (!removeDays.has(key)) {
-            cleanupQueue.add(key)
-            scheduleCleanup(Date.now() - 1209600000)
-          }
-        }, 5000)
+        // Try the same day again shortly.
+        setTimeout(() => scheduleCleanup(key), 5000)
       } finally {
         processingCleanup.delete(key) // Remove from processing set
       }
@@ -797,53 +701,42 @@ function scheduleCleanup(twoWeeksAgo) {
 }
 
 async function processCleanupForDay(removeKey) {
-  return new Promise(resolve => {
-    user.get("remove").next(removeKey, async remove => {
-      if (!remove) {
-        resolve()
-        return
-      }
+  const remove = await user.get("remove").next(removeKey)
+  if (!remove) return
 
-      const items = Object.values(remove).filter(item => item)
-      console.log(`Cleaning up ${items.length} items for day ${removeKey}`)
+  const items = Object.values(remove).filter(item => item)
+  console.log(`Cleaning up ${items.length} items for day ${removeKey}`)
 
-      // Process cleanup in batches to avoid overwhelming the system
-      const BATCH_SIZE = 50
-      for (let i = 0; i < items.length; i += BATCH_SIZE) {
-        const batch = items.slice(i, i + BATCH_SIZE)
+  // Process cleanup in batches to avoid overwhelming the system
+  const BATCH_SIZE = 50
+  for (let i = 0; i < items.length; i += BATCH_SIZE) {
+    const batch = items.slice(i, i + BATCH_SIZE)
 
-        await Promise.allSettled(
-          batch.map(
-            item =>
-              new Promise(res => {
-                user
-                  .get("feedItems")
-                  .next(item.url)
-                  .next(removeKey)
-                  .next(item.guid)
-                  .put(null, res)
-              }),
-          ),
-        )
+    await Promise.allSettled(
+      batch.map(item =>
+        user
+          .get("feedItems")
+          .next(item.url)
+          .next(removeKey)
+          .next(item.guid)
+          .put(null),
+      ),
+    )
 
-        // Small delay between batches to prevent overwhelming the system
-        if (i + BATCH_SIZE < items.length) {
-          await new Promise(r => setTimeout(r, 10))
-        }
-      }
+    // Small delay between batches to prevent overwhelming the system
+    if (i + BATCH_SIZE < items.length) {
+      await new Promise(r => setTimeout(r, 10))
+    }
+  }
 
-      // Remove the cleanup tracking data (only if it existed)
-      user
-        .get("remove")
-        .next(removeKey)
-        .put(null, err => {
-          if (err && err !== "error " + removeKey + " not found") {
-            console.log(`Error removing cleanup key ${removeKey}:`, err)
-          }
-          resolve()
-        })
-    })
-  })
+  // Remove the cleanup tracking data (only if it existed)
+  try {
+    await user.get("remove").next(removeKey).put(null)
+  } catch (err) {
+    if (err.message !== `error ${removeKey} not found`) {
+      console.log(`Error removing cleanup key ${removeKey}:`, err)
+    }
+  }
 }
 
 // Direct processing function (no queue)
@@ -852,7 +745,7 @@ async function processItem(data, dayKey, itemKey, res) {
 
   try {
     // Use Promise.all for parallel operations with timing
-    const [saveErr, removeErr] = await Promise.allSettled([
+    const [saveErr] = await Promise.allSettled([
       timeDbOperation(cb => {
         user
           .get("feedItems")
@@ -904,7 +797,7 @@ async function processItem(data, dayKey, itemKey, res) {
       res.end()
 
       // Schedule cleanup for later to avoid blocking the response
-      setImmediate(() => scheduleCleanup(Date.now() - 1209600000))
+      setImmediate(() => scheduleCleanup(Date.now() - TWO_WEEKS))
     }
   } catch (error) {
     console.log("Error processing item:", error)
@@ -1016,32 +909,27 @@ function day(key) {
 // If real items later arrive for the day, they are stored alongside the
 // sentinel via HAM and clients will see them on their next session.
 async function writeSentinelsForDay(dayKey) {
-  const feedsNode = await new Promise(resolve => user.get("feeds", resolve))
+  const feedsNode = await user.get("feeds")
   if (!feedsNode) return
   const feedUrls = Object.keys(feedsNode).filter(k => k !== "_")
   for (const url of feedUrls) {
-    const existing = await new Promise(resolve =>
-      user.get("feedItems").next(url).next(dayKey, resolve),
-    )
+    const existing = await user.get("feedItems").next(url).next(dayKey)
     if (!existing) {
-      await new Promise(resolve =>
-        user
-          .get("feedItems")
-          .next(url)
-          .next(dayKey)
-          .put({_empty: true}, resolve),
-      )
+      await user.get("feedItems").next(url).next(dayKey).put({_empty: true})
     }
   }
 }
 
 // Runs at midnight UTC each day for the day that just completed, naturally
-// covering the 14-day history window over time.
+// covering the 14-day history window over time. The next run is scheduled
+// first so an error doesn't stop the job.
 function scheduleDailySentinelJob() {
   const now = Date.now()
   const nextMidnight = day(now) + 86400000
-  setTimeout(async () => {
-    await writeSentinelsForDay(day(Date.now()) - 86400000)
+  setTimeout(() => {
     scheduleDailySentinelJob()
+    writeSentinelsForDay(day(Date.now()) - 86400000).catch(err =>
+      console.log("Error writing sentinels:", err),
+    )
   }, nextMidnight - now)
 }

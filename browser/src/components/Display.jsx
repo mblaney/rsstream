@@ -156,10 +156,12 @@ const Display = ({
       for (const [key, stats] of groupStats.entries()) {
         if (!key || !stats || stats.latest === 0) continue
 
-        const err = await new Promise(res => {
-          user.get("public").next("groups").next(key).put(stats, res)
-        })
-        if (err) console.error(err)
+        await user
+          .get("public")
+          .next("groups")
+          .next(key)
+          .put(stats)
+          .catch(console.error)
       }
     },
     [user],

@@ -41,6 +41,16 @@ function deserializeDayItems(dayItems) {
   }
   return Object.keys(result).length > 0 ? result : null
 }
+
+// Returns feeds with a day's items set for url.
+function withDayItems(f, url, dayKey, items) {
+  const feed = f[url] || {url: "", title: "", image: ""}
+  return {
+    ...f,
+    [url]: {...feed, items: {...feed.items, [dayKey]: items}},
+  }
+}
+
 // This provides access to the API via the console.
 window.holster = holster
 
@@ -207,7 +217,6 @@ const App = () => {
       }
       for (const [url, handler] of itemHandlers.entries()) {
         if (!userFeedUrls.includes(url)) {
-          const currentDay = getCurrentDay()
           user.get([host, "feedItems"]).next(url).next(currentDay).off(handler)
           itemHandlers.delete(url)
         }
@@ -241,9 +250,7 @@ const App = () => {
           logEvent("FEED_UPDATED", {url, title: hostFeed.title})
 
           // Update user's personal feed data
-          const userData = await new Promise(res => {
-            user.get("public").next("feeds").next(url, res)
-          })
+          const userData = await user.get("public").next("feeds").next(url)
 
           const data = {
             title: hostFeed.title,
@@ -262,10 +269,12 @@ const App = () => {
             userData.image !== data.image
 
           if (hasChanged) {
-            const err = await new Promise(res => {
-              user.get("public").next("feeds").next(url).put(data, res)
-            })
-            if (err) console.error(err)
+            await user
+              .get("public")
+              .next("feeds")
+              .next(url)
+              .put(data)
+              .catch(console.error)
           }
         }
 
@@ -283,22 +292,10 @@ const App = () => {
           if (!items) return
 
           setFeeds(f => {
-            const currentFeed = f[url] || {
-              url: "",
-              title: "",
-              image: "",
-            }
-            return {
-              ...f,
-              [url]: {
-                ...currentFeed,
-                updated: Date.now(),
-                items: {
-                  ...(currentFeed.items || {}),
-                  [currentDay]: deserializeDayItems(items),
-                },
-              },
-            }
+            const day = deserializeDayItems(items)
+            const updated = withDayItems(f, url, currentDay, day)
+            updated[url].updated = Date.now()
+            return updated
           })
           logEvent("ITEMS_UPDATED", {
             url,
@@ -365,15 +362,16 @@ const App = () => {
 
         if (feed.title === "") {
           // Check user's personal feed record
-          const userFeed = await new Promise(res => {
-            user.get("public").next("feeds").next(url, res)
-          })
+          const userFeed = await user.get("public").next("feeds").next(url)
 
           // If user's feed is not yet marked as removed, do so now
           if (userFeed && userFeed.title !== "") {
-            await new Promise(res => {
-              user.get("public").next("feeds").next(url).put({title: ""}, res)
-            })
+            await user
+              .get("public")
+              .next("feeds")
+              .next(url)
+              .put({title: ""})
+              .catch(console.error)
 
             // Remove from state
             setFeeds(f => {
@@ -442,19 +440,7 @@ const App = () => {
           items: items ? Object.keys(items).length : null,
         })
         if (items) {
-          setFeeds(f => {
-            const currentFeed = f[currentUrl] || {url: "", title: "", image: ""}
-            return {
-              ...f,
-              [currentUrl]: {
-                ...currentFeed,
-                items: {
-                  ...(currentFeed.items || {}),
-                  [dayToFetch]: items,
-                },
-              },
-            }
-          })
+          setFeeds(f => withDayItems(f, currentUrl, dayToFetch, items))
         }
 
         // Move to next URL, or finish this day if all URLs processed
@@ -506,18 +492,10 @@ const App = () => {
           .next(today, items => {
             if (!items) return
             setFeeds(f => {
-              const currentFeed = f[url] || {url: "", title: "", image: ""}
-              return {
-                ...f,
-                [url]: {
-                  ...currentFeed,
-                  updated: Date.now(),
-                  items: {
-                    ...(currentFeed.items || {}),
-                    [today]: deserializeDayItems(items),
-                  },
-                },
-              }
+              const day = deserializeDayItems(items)
+              const updated = withDayItems(f, url, today, day)
+              updated[url].updated = Date.now()
+              return updated
             })
           })
       }
@@ -554,7 +532,7 @@ const App = () => {
   }, [host, loggedIn])
 
   useEffect(() => {
-    if (!user || !loggedIn) return
+    if (!loggedIn) return
 
     const handler = items => {
       if (!items) return
@@ -563,7 +541,9 @@ const App = () => {
         if (guid === "_" || !value) continue
         try {
           parsed[guid] = typeof value === "string" ? JSON.parse(value) : value
-        } catch (e) {}
+        } catch (err) {
+          console.error(err)
+        }
       }
       setBookmarkItems(parsed)
     }
@@ -588,19 +568,7 @@ const App = () => {
             const items = deserializeDayItems(dayItems)
             if (!items) return
 
-            setFeeds(f => {
-              const currentFeed = f[url] || {url: "", title: "", image: ""}
-              return {
-                ...f,
-                [url]: {
-                  ...currentFeed,
-                  items: {
-                    ...(currentFeed.items || {}),
-                    [dayKey]: items,
-                  },
-                },
-              }
-            })
+            setFeeds(f => withDayItems(f, url, dayKey, items))
           })
       }
     },

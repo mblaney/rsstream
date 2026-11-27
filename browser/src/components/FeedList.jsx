@@ -50,10 +50,13 @@ const FeedList = ({user, code, groups, showGroupList, appFeeds}) => {
   useEffect(() => {
     if (!user) return
 
+    // Read settings whole, since hideDefaultFeeds is usually missing and a
+    // missing field is slow to read.
     user
       .get("public")
-      .next("settings")
-      .next("hideDefaultFeeds", val => setHideDefaultFeeds(val))
+      .next("settings", settings =>
+        setHideDefaultFeeds(!!settings?.hideDefaultFeeds),
+      )
   }, [user])
 
   const dismissDefaults = () => {
@@ -111,10 +114,12 @@ const FeedList = ({user, code, groups, showGroupList, appFeeds}) => {
 
       f[url] = true
       // Store each feed for the user to listen for updates in App.js.
-      const err = await new Promise(res => {
-        user.get("public").next("feeds").next(url).put(feed, res)
-      })
-      if (err) console.error(err)
+      await user
+        .get("public")
+        .next("feeds")
+        .next(url)
+        .put(feed)
+        .catch(console.error)
     }
     const group = {
       name: groupName,

@@ -20,38 +20,25 @@ const Feed = ({
   selected,
   selectFeed,
 }) => {
-  const deleteFeed = feed => {
+  const deleteFeed = async feed => {
     if (!feed || !feed.key) return
 
-    user
-      .get("public")
-      .next("feeds")
-      .next(feed.key)
-      .put({title: ""}, async err => {
-        if (err) {
-          console.error(err)
-          return
-        }
-
-        try {
-          const signedUrl = await user.SEA.sign(feed.key, user.is)
-          const res = await fetch(
-            `${window.location.origin}/remove-subscriber`,
-            {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json;charset=utf-8",
-              },
-              body: JSON.stringify({code: code, url: signedUrl}),
-            },
-          )
-          if (!res.ok) {
-            console.error(res)
-          }
-        } catch (error) {
-          console.error(error)
-        }
+    try {
+      await user.get("public").next("feeds").next(feed.key).put({title: ""})
+      const signedUrl = await user.SEA.sign(feed.key, user.is)
+      const res = await fetch(`${window.location.origin}/remove-subscriber`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json;charset=utf-8",
+        },
+        body: JSON.stringify({code: code, url: signedUrl}),
       })
+      if (!res.ok) {
+        console.error(res)
+      }
+    } catch (error) {
+      console.error(error)
+    }
   }
 
   const updateGroupFeeds = (feeds, remove) => {
