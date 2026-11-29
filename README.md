@@ -56,6 +56,7 @@ options:
 | `MAIL_FROM`             | Sender address for outgoing email. If not set, email content is logged instead           |
 | `MAIL_BCC`              | BCC address copied on outgoing invite request emails                                     |
 | `FEDERATED_HOSTS`       | Comma-separated list of other holster-router servers to check for duplicate invite codes |
+| `SIGNUP`                | Set to `true` to let new users sign up directly, without needing a login code            |
 
 #### External configuration
 

@@ -12,9 +12,10 @@ import Typography from "@mui/material/Typography"
 import {init, reducer} from "../utils/reducer.js"
 import {defaultFeeds, defaultGroups} from "../utils/defaultFeeds.js"
 import Feed from "./Feed"
+import {groupData, saveFeed} from "../utils/userData.js"
 
 // TODO: Display a filtered list using the search bar.
-const FeedList = ({user, code, groups, showGroupList, appFeeds}) => {
+const FeedList = ({user, code, dataKey, groups, showGroupList, appFeeds}) => {
   const [groupName, setGroupName] = useState("")
   const [showCount, setShowCount] = useState(true)
   const [selected, setSelected] = useState([])
@@ -101,36 +102,39 @@ const FeedList = ({user, code, groups, showGroupList, appFeeds}) => {
       return
     }
 
+    if (!dataKey) {
+      setMessage("Account not ready, please try again")
+      return
+    }
+
     setDisabledButton(true)
     setMessage("Creating group...")
 
-    // Convert selected feeds to an object to store in Holster.
-    // See Display useEffect which converts back to an array.
-    let f = {}
-    for (let i = 0; i < selected.length; i++) {
-      const url = selected[i]
+    const groupFeeds = []
+    for (const url of selected) {
       const feed = feeds.all.find(current => current.key === url)
       if (!feed) continue
 
-      f[url] = true
-      // Store each feed for the user to listen for updates in App.js.
-      await user
-        .get("public")
-        .next("feeds")
-        .next(url)
-        .put(feed)
-        .catch(console.error)
+      groupFeeds.push(url)
+      // Subscribe to each new feed for App.jsx to listen for updates.
+      if (appFeeds?.[url]) continue
+
+      const data = feed.defaultGroup ? {defaultGroup: feed.defaultGroup} : {}
+      await saveFeed(user, dataKey, url, data).catch(console.error)
     }
-    const group = {
-      name: groupName,
-      showCount,
-      feeds: f,
-      count: 0,
-      latest: Date.now(),
-      text: "",
-      author: "",
-      timestamp: Date.now(),
-    }
+    const group = await groupData(
+      {
+        name: groupName,
+        showCount,
+        feeds: groupFeeds,
+        count: 0,
+        latest: Date.now(),
+        text: "",
+        author: "",
+        timestamp: Date.now(),
+      },
+      dataKey,
+    )
 
     user
       .get("public")
@@ -206,6 +210,7 @@ const FeedList = ({user, code, groups, showGroupList, appFeeds}) => {
                       key={f.key}
                       user={user}
                       code={code}
+                      dataKey={dataKey}
                       groups={groups}
                       feed={f}
                       selected={selected.includes(f.key)}
@@ -241,6 +246,7 @@ const FeedList = ({user, code, groups, showGroupList, appFeeds}) => {
                               key={f.key}
                               user={user}
                               code={code}
+                              dataKey={dataKey}
                               groups={groups}
                               feed={f}
                               selected={selected.includes(f.key)}

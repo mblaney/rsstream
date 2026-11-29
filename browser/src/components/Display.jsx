@@ -1,20 +1,27 @@
 import {useCallback, useEffect, useReducer, useRef, useState} from "react"
+import Alert from "@mui/material/Alert"
 import Box from "@mui/material/Box"
 import Typography from "@mui/material/Typography"
 import {SearchAppBar} from "@mblaney/holster-browser"
 import {init, reducer} from "../utils/reducer.js"
 import {decodeEntities} from "../utils/format.js"
 import {logEvent} from "../utils/debugEvents"
+import {groupData, readGroup} from "../utils/userData.js"
 import AddFeed from "./AddFeed"
 import EditGroup from "./EditGroup"
 import FeedList from "./FeedList"
 import GroupList from "./GroupList"
 import ItemList from "./ItemList"
 
+// The server pauses feeds for accounts that haven't read a group for this
+// long, matching INACTIVE_PERIOD in server/app.js.
+const INACTIVE_PERIOD = 2592000000
+
 const Display = ({
   user,
   host,
   code,
+  dataKey,
   mode,
   setMode,
   appBar,
@@ -33,6 +40,7 @@ const Display = ({
   const [group, setGroup] = useState(null)
   const [currentGroup, setCurrentGroup] = useState("")
   const [message, setMessage] = useState("")
+  const [feedsPaused, setFeedsPaused] = useState(false)
   const [searchQuery, setSearchQuery] = useState(() => {
     const params = new URLSearchParams(window.location.search)
     return params.get("search") || ""
@@ -96,8 +104,7 @@ const Display = ({
           .get("public")
           .next("groups")
           .next(leavingGroup.key)
-          .next("count")
-          .put(0, err => {
+          .put({count: 0, read: Date.now()}, err => {
             if (err) console.error(err)
           })
       }
@@ -137,12 +144,12 @@ const Display = ({
     key => {
       if (!user || !key || !group) return
 
+      // The server uses read to tell which accounts are active.
       user
         .get("public")
         .next("groups")
         .next(key)
-        .next("count")
-        .put(0, err => {
+        .put({count: 0, read: Date.now()}, err => {
           if (err) console.error(err)
         })
     },
@@ -151,20 +158,21 @@ const Display = ({
 
   const setGroupStats = useCallback(
     async groupStats => {
-      if (!user) return
+      if (!user || !dataKey) return
 
       for (const [key, stats] of groupStats.entries()) {
         if (!key || !stats || stats.latest === 0) continue
 
+        const update = await groupData(stats, dataKey)
         await user
           .get("public")
           .next("groups")
           .next(key)
-          .put(stats)
+          .put(update)
           .catch(console.error)
       }
     },
-    [user],
+    [user, dataKey],
   )
 
   // Detect new items and update group stats whenever feeds or groups change.
@@ -250,11 +258,17 @@ const Display = ({
     checkForNewItems()
   }, [feeds, groups, checkForNewItems])
 
-  // Reset group unread count when group is selected
+  // Reset group unread count when group is selected, first checking whether
+  // the user has been away long enough for their feeds to be paused.
   useEffect(() => {
-    if (group) {
-      resetGroup(group.key)
+    if (!group) return
+
+    const reads = groupsRef.current.all.map(g => g.read || 0)
+    const lastRead = Math.max(0, ...reads)
+    if (lastRead && Date.now() - lastRead > INACTIVE_PERIOD) {
+      setFeedsPaused(true)
     }
+    resetGroup(group.key)
   }, [group, resetGroup])
 
   // Return to group list when the last bookmark is removed
@@ -266,7 +280,7 @@ const Display = ({
 
   // Initial effect to set up the existing groups for the user.
   useEffect(() => {
-    if (!user) return
+    if (!user || !dataKey) return
 
     const update = (name, g) => {
       if (!name) return
@@ -299,6 +313,7 @@ const Display = ({
       if (g.bookmarks !== undefined) groupUpdate.bookmarks = g.bookmarks
       if (g.count !== undefined) groupUpdate.count = g.count
       if (g.showCount !== undefined) groupUpdate.showCount = g.showCount
+      if (g.read !== undefined) groupUpdate.read = g.read
 
       // Don't revert latest/timestamp to older values — Holster may fire the
       // on handler with stale data (e.g. a resetGroup write delivering old
@@ -344,9 +359,21 @@ const Display = ({
 
       for (const name of Object.keys(data)) {
         if (name === "_" || groupListeners.has(name)) continue
-        const handler = g => update(name, g)
+
+        // Decrypting is async, so only the latest update is applied.
+        let latestCall = 0
+        const handler = async g => {
+          const call = ++latestCall
+          const group = await readGroup(g, dataKey)
+          if (call === latestCall) update(name, group)
+        }
         groupListeners.set(name, handler)
-        user.get("public").next("groups").next(name).on(handler, true)
+        // Nested so changes to the encrypted fields are seen.
+        user
+          .get("public")
+          .next("groups")
+          .next(name)
+          .on(handler, true, {nested: true})
       }
       setGroupsLoaded(true)
     }
@@ -358,7 +385,7 @@ const Display = ({
         user.get("public").next("groups").next(name).off(handler)
       }
     }
-  }, [user, requestDay])
+  }, [user, requestDay, dataKey])
 
   return (
     <>
@@ -386,6 +413,16 @@ const Display = ({
           ]}
         />
       )}
+      {feedsPaused && (
+        <Alert
+          severity="info"
+          sx={{m: 2}}
+          onClose={() => setFeedsPaused(false)}
+        >
+          Your feeds have been paused while you were away and may take up to an
+          hour to update.
+        </Alert>
+      )}
       {groupList && !group && !searchQuery && (
         <GroupList
           groups={groups}
@@ -398,6 +435,7 @@ const Display = ({
         <EditGroup
           user={user}
           code={code}
+          dataKey={dataKey}
           groups={groups}
           currentGroup={currentGroup}
           showGroupList={showGroupList}
@@ -408,13 +446,20 @@ const Display = ({
         <FeedList
           user={user}
           code={code}
+          dataKey={dataKey}
           groups={groups}
           showGroupList={showGroupList}
           appFeeds={feeds}
         />
       )}
       {feedList && addFeed && (
-        <AddFeed user={user} host={host} code={code} debugMode={debugMode} />
+        <AddFeed
+          user={user}
+          host={host}
+          code={code}
+          dataKey={dataKey}
+          debugMode={debugMode}
+        />
       )}
       <Box sx={{display: "flex", justifyContent: "center", p: 4}}>
         <Typography>{message}</Typography>
@@ -428,6 +473,7 @@ const Display = ({
           historyDayLoaded={historyDayLoaded}
           maxHistoryReached={maxHistoryReached}
           user={user}
+          dataKey={dataKey}
           bookmarkItems={bookmarkItems}
           bookmarkGroup={groups.all.find(g => g.bookmarks) || null}
           searchQuery={searchQuery}

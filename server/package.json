@@ -12,7 +12,7 @@
   "license": "Zlib, MIT, Apache-2.0",
   "dependencies": {
     "@mblaney/holster": "^3.0.1",
-    "@mblaney/holster-router": "^2.2.0",
+    "@mblaney/holster-router": "^2.3.0",
     "express": "^5.3.0",
     "node-fetch": "^3.3.2"
   },

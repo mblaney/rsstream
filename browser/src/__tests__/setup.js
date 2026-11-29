@@ -7,8 +7,9 @@ const testUsername = "testuser"
 const testPassword = "testpassword"
 
 // Each createTestUser call gets its own isolated server on a unique port so
-// tests that run concurrently don't share state.
-let nextPort = 9100
+// tests that run concurrently don't share state. process.pid keeps test
+// files, which run in their own processes, from picking the same port.
+let nextPort = 0
 const testDirs = []
 
 afterAll(async () => {
@@ -26,7 +27,7 @@ afterAll(async () => {
  * authenticates. Returns the authenticated user object.
  */
 export async function createTestUser() {
-  const port = nextPort++
+  const port = 20000 + (process.pid % 500) * 100 + (nextPort++ % 100)
   const file = `holster-test-${port}`
   testDirs.push(file)
   const wss = new Server(`ws://localhost:${port}`)

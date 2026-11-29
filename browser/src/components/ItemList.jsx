@@ -11,6 +11,7 @@ import Item from "./Item"
 
 const ItemList = ({
   user,
+  dataKey,
   group,
   feeds,
   setMessage,
@@ -511,6 +512,7 @@ const ItemList = ({
               isBookmarkGroup={!!group?.bookmarks}
               bookmarkGroup={bookmarkGroup}
               user={user}
+              dataKey={dataKey}
               searchQuery={searchQuery}
             />
           ))}

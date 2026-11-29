@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useState} from "react"
-import {Settings, LoginCodes, EditCache} from "@mblaney/holster-browser"
+import {Settings, EditCache} from "@mblaney/holster-browser"
 import Link from "@mui/material/Link"
 import Typography from "@mui/material/Typography"
 import {buildDate} from "../utils/buildDate.js"
@@ -79,7 +79,6 @@ const AppSettings = ({user, host, code, mode, setMode, appBar}) => {
       }}
       buildDate={buildDate}
     >
-      <LoginCodes user={user} host={host} code={code} />
       {account && account.feeds && (
         <Typography sx={{m: 1}}>
           {(account.subscribed ?? 0) >= account.feeds ? (
@@ -98,7 +97,7 @@ const AppSettings = ({user, host, code, mode, setMode, appBar}) => {
         <Link href="https://github.com/sponsors/mblaney">
           Sponsor the project
         </Link>{" "}
-        to add login codes and feeds
+        to add more feeds
       </Typography>
       <EditCache
         cacheData={cacheData}

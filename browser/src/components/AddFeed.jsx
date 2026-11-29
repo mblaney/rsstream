@@ -1,5 +1,4 @@
 import {useState} from "react"
-import {defaultFeeds} from "../utils/defaultFeeds.js"
 import CheckCircleIcon from "@mui/icons-material/CheckCircle"
 import Box from "@mui/material/Box"
 import Button from "@mui/material/Button"
@@ -12,6 +11,7 @@ import Grid from "@mui/material/Grid"
 import Link from "@mui/material/Link"
 import TextField from "@mui/material/TextField"
 import Typography from "@mui/material/Typography"
+import {readFeeds, saveFeed} from "../utils/userData.js"
 
 // name can be a plain string or an indexed object eg. {"0": "Feed Title"}
 const resolveName = feed => {
@@ -21,7 +21,7 @@ const resolveName = feed => {
   return Object.values(name)[0] || url
 }
 
-const AddFeed = ({user, host, code, debugMode}) => {
+const AddFeed = ({user, host, code, dataKey, debugMode}) => {
   const [url, setUrl] = useState("")
   const [message, setMessage] = useState("")
   const [disabledButton, setDisabledButton] = useState(false)
@@ -53,6 +53,10 @@ const AddFeed = ({user, host, code, debugMode}) => {
       setMessage("Code not found. Please try logging in again")
       return false
     }
+    if (!dataKey) {
+      setMessage("Account not ready, please try again")
+      return false
+    }
 
     if (!calledFromList) {
       setOtherFeeds([])
@@ -77,8 +81,9 @@ const AddFeed = ({user, host, code, debugMode}) => {
     const feed = await user.get([host, "feeds"]).next(targetUrl)
 
     if (feed && feed.title) {
-      const userFeed = await user.get("public").next("feeds").next(targetUrl)
-      if (userFeed && userFeed.title) {
+      const entries = await user.get("public").next("feeds")
+      const userFeeds = await readFeeds(entries, dataKey)
+      if (userFeeds[targetUrl]) {
         if (!calledFromList) {
           setDisabledButton(false)
           setMessage("Already added feed")
@@ -86,15 +91,9 @@ const AddFeed = ({user, host, code, debugMode}) => {
         return false
       }
 
-      const data = {
-        title: feed.title,
-        description: feed.description,
-        html_url: feed.html_url,
-        language: feed.language,
-        image: feed.image,
-      }
+      // Feed details are public, so only the subscription is saved.
       try {
-        await user.get("public").next("feeds").next(targetUrl).put(data)
+        await saveFeed(user, dataKey, targetUrl)
       } catch (err) {
         if (!calledFromList) setDisabledButton(false)
         console.error(err)
@@ -115,29 +114,7 @@ const AddFeed = ({user, host, code, debugMode}) => {
       }
 
       if (!calledFromList) {
-        // The put above doesn't change results, so userFeed's are current.
-        if (userFeed?.results) {
-          const otherResults = Object.entries(userFeed.results)
-            .filter(([url]) => url !== "_")
-            .map(([url, name]) => ({
-              url,
-              name: name || url,
-              selected: false,
-              added: false,
-            }))
-          if (otherResults.length > 0) {
-            setMessage("")
-            setAddedFeedInfo({
-              url: targetUrl,
-              title: feed.title || targetUrl,
-            })
-            setOtherFeeds(otherResults)
-          } else {
-            setMessage("Feed added")
-          }
-        } else {
-          setMessage("Feed added")
-        }
+        setMessage("Feed added")
         setFeedAdded(true)
         setDisabledButton(false)
       }
@@ -183,14 +160,9 @@ const AddFeed = ({user, host, code, debugMode}) => {
         ? json.results.filter(f => f.url !== json.add.url)
         : []
 
-      const defaultFeed = defaultFeeds.find(f => f.key === json.add.url)
-      const data = {
-        title: json.add.title || defaultFeed?.title || "",
-        description: json.add.description || defaultFeed?.description || "",
-        html_url: json.add.html_url || defaultFeed?.html_url || "",
-        language: json.add.language || defaultFeed?.language || "",
-        image: json.add.image || defaultFeed?.image || "",
-      }
+      // Feed details are public, so only the subscription is saved, along with
+      // any other feeds found at the address.
+      const data = {}
       if (otherResults.length > 0) {
         data.results = {}
         for (const f of otherResults) {
@@ -198,7 +170,7 @@ const AddFeed = ({user, host, code, debugMode}) => {
         }
       }
       try {
-        await user.get("public").next("feeds").next(json.add.url).put(data)
+        await saveFeed(user, dataKey, json.add.url, data)
       } catch (err) {
         if (!calledFromList) setDisabledButton(false)
         setMessage("Error adding feed")

@@ -10,10 +10,12 @@ import CheckIcon from "@mui/icons-material/Check"
 import DeleteIcon from "@mui/icons-material/Delete"
 import PersonIcon from "@mui/icons-material/Person"
 import {urlAvatar} from "../utils/avatar.js"
+import {groupData, removeFeed} from "../utils/userData.js"
 
 const Feed = ({
   user,
   code,
+  dataKey,
   groups,
   currentGroup,
   feed,
@@ -21,10 +23,10 @@ const Feed = ({
   selectFeed,
 }) => {
   const deleteFeed = async feed => {
-    if (!feed || !feed.key) return
+    if (!feed || !feed.key || !dataKey) return
 
     try {
-      await user.get("public").next("feeds").next(feed.key).put({title: ""})
+      await removeFeed(user, dataKey, feed.key)
       const signedUrl = await user.SEA.sign(feed.key, user.is)
       const res = await fetch(`${window.location.origin}/remove-subscriber`, {
         method: "POST",
@@ -41,28 +43,30 @@ const Feed = ({
     }
   }
 
-  const updateGroupFeeds = (feeds, remove) => {
-    if (!currentGroup) return
+  const updateGroupFeeds = async (group, remove) => {
+    if (!currentGroup || !dataKey) return
 
+    const feeds = group.feeds || []
     const message = "Removing the last feed will remove the group. Continue?"
     if (feeds.length === 1 && !window.confirm(message)) return
 
-    const data = {
-      feeds: feeds.reduce((acc, f) => {
-        // This function converts selected feeds to an object to store in
-        // Holster. See Display useEffect which converts back to an array.
-        return f ? {...acc, [f]: f !== remove} : {...acc}
-      }, {}),
-      count: 0,
-      latest: 0,
-      text: "",
-      author: "",
-    }
+    // The name is encrypted together with the feeds, so it's written too.
+    const update = await groupData(
+      {
+        name: group.name,
+        feeds: feeds.filter(f => f && f !== remove),
+        count: 0,
+        latest: 0,
+        text: "",
+        author: "",
+      },
+      dataKey,
+    )
     user
       .get("public")
       .next("groups")
       .next(currentGroup)
-      .put(data, err => {
+      .put(update, err => {
         if (err) console.error(err)
       })
   }
@@ -77,7 +81,7 @@ const Feed = ({
           <IconButton
             edge="end"
             aria-label="delete"
-            onClick={() => updateGroupFeeds(group.feeds || [], feed.key)}
+            onClick={() => updateGroupFeeds(group, feed.key)}
           >
             <DeleteIcon />
           </IconButton>

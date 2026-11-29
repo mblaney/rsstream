@@ -68,6 +68,7 @@ describe("Display cross-device group sync", () => {
     user: userA,
     host: "localhost",
     code: "test-code",
+    dataKey: {epriv: "test-data-key"},
     mode: "light",
     setMode: vi.fn(),
     feeds: {},

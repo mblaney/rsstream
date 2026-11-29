@@ -17,6 +17,11 @@ import PersonIcon from "@mui/icons-material/Person"
 import {urlAvatar} from "../utils/avatar.js"
 import {formatDate, decodeEntities} from "../utils/format.js"
 import {buildHighlighter, highlightText} from "../utils/highlight.jsx"
+import {
+  groupData,
+  saveBookmark,
+  removeBookmark as deleteBookmark,
+} from "../utils/userData.js"
 
 const contentSx = theme => ({
   overflowWrap: "break-word",
@@ -52,6 +57,7 @@ const Item = ({
   isBookmarkGroup,
   bookmarkGroup,
   user,
+  dataKey,
   searchQuery,
 }) => {
   const [showMore, setShowMore] = useState(false)
@@ -100,8 +106,8 @@ const Item = ({
   const highlight = buildHighlighter(searchQuery)
   const parseOptions = highlight ? {replace: highlight} : {}
 
-  const addBookmark = () => {
-    if (isBookmarked) return
+  const addBookmark = async () => {
+    if (isBookmarked || !dataKey) return
 
     const tag = /(<([^>]+)>)/g
     const text = decodeEntities(
@@ -128,10 +134,7 @@ const Item = ({
       feedImage: item.feedImage,
       url: item.url,
     }
-    user
-      .get("public")
-      .next("bookmarks")
-      .put({[item.guid]: JSON.stringify(data)})
+    await saveBookmark(user, dataKey, data).catch(console.error)
     const groupStats = {
       bookmarks: true,
       latest: now,
@@ -140,20 +143,27 @@ const Item = ({
       author: item.author || "",
     }
     if (bookmarkGroup) {
-      user.get("public").next("groups").next(bookmarkGroup.key).put(groupStats)
-    } else {
-      user
+      const update = await groupData(groupStats, dataKey)
+      await user
         .get("public")
         .next("groups")
-        .put({name: "Bookmarks", ...groupStats}, true)
+        .next(bookmarkGroup.key)
+        .put(update)
+        .catch(console.error)
+    } else {
+      const group = await groupData({name: "Bookmarks", ...groupStats}, dataKey)
+      await user
+        .get("public")
+        .next("groups")
+        .put(group, true)
+        .catch(console.error)
     }
   }
 
   const removeBookmark = () => {
-    user
-      .get("public")
-      .next("bookmarks")
-      .put({[item.guid]: null})
+    if (!dataKey) return
+
+    deleteBookmark(user, dataKey, item.guid).catch(console.error)
   }
 
   return (

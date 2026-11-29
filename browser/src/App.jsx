@@ -9,11 +9,12 @@ import GlobalStyles from "@mui/material/GlobalStyles"
 import {
   Login,
   Register,
-  RequestCode,
+  Signup,
   ValidateEmail,
   ResetPassword,
   UpdatePassword,
   useAccountSync,
+  useDataKey,
   baseStyleOverrides,
 } from "@mblaney/holster-browser"
 import Display from "./components/Display"
@@ -22,6 +23,7 @@ import FormLayout from "./components/FormLayout"
 import Help from "./components/Help"
 import AppSettings from "./components/AppSettings"
 import {logEvent} from "./utils/debugEvents"
+import {readBookmarks, readFeeds, removeFeed} from "./utils/userData.js"
 
 // If on localhost assume Holster is directly available and use the default
 // settings, otherwise assume a secure connection is required.
@@ -161,20 +163,18 @@ const App = () => {
 
   // Listen to account updates
   const accountsReady = useAccountSync(holster, user, host, code)
+  // Encrypts the user's own data, see utils/userData.js.
+  const dataKey = useDataKey(holster, user, host, code)
 
   // Listen to feeds setup
   useEffect(() => {
-    if (!host || !loggedIn || !code) return
+    if (!host || !loggedIn || !code || !dataKey) return
 
     const feedHandlers = new Map() // Track feed listener callbacks
     const itemHandlers = new Map() // Track item listener callbacks
     const staggerTimeouts = [] // Track pending stagger timeouts for cleanup
 
     const setupFeedsListener = userFeeds => {
-      if (!userFeeds) return
-
-      if (Object.keys(userFeeds).length === 0) return
-
       // Store user-specific feed metadata (defaultGroup etc.) in app state so
       // child components can use appFeeds directly without their own Holster
       // listeners.
@@ -191,9 +191,7 @@ const App = () => {
       })
 
       // Get the list of active feeds for the user
-      const userFeedUrls = Object.keys(userFeeds).filter(
-        url => url && (!userFeeds[url] || userFeeds[url].title !== ""),
-      )
+      const userFeedUrls = Object.keys(userFeeds)
 
       // Only reset background processing when the feed URL list changes (feeds
       // added/removed), not metadata updates which also trigger this listener.
@@ -232,7 +230,9 @@ const App = () => {
           continue // Already listening
         }
 
-        const feedHandler = async hostFeed => {
+        // Feed details are public, so they're read from the host rather than
+        // stored with the user's subscription.
+        const feedHandler = hostFeed => {
           if (!hostFeed || !hostFeed.title) return
 
           // Update feed in local state
@@ -248,34 +248,6 @@ const App = () => {
             },
           }))
           logEvent("FEED_UPDATED", {url, title: hostFeed.title})
-
-          // Update user's personal feed data
-          const userData = await user.get("public").next("feeds").next(url)
-
-          const data = {
-            title: hostFeed.title,
-            description: hostFeed.description ?? "",
-            html_url: hostFeed.html_url ?? "",
-            language: hostFeed.language ?? "",
-            image: hostFeed.image ?? "",
-          }
-
-          const hasChanged =
-            !userData ||
-            userData.title !== data.title ||
-            userData.description !== data.description ||
-            userData.html_url !== data.html_url ||
-            userData.language !== data.language ||
-            userData.image !== data.image
-
-          if (hasChanged) {
-            await user
-              .get("public")
-              .next("feeds")
-              .next(url)
-              .put(data)
-              .catch(console.error)
-          }
         }
 
         // Listen for item updates for the current day
@@ -331,14 +303,22 @@ const App = () => {
       }
     }
 
-    user.get("public").next("feeds").on(setupFeedsListener, true)
+    // Decrypting is async, so only the latest update is applied.
+    let latestUpdate = 0
+    const feedsListener = async entries => {
+      const update = ++latestUpdate
+      const userFeeds = await readFeeds(entries, dataKey)
+      if (update === latestUpdate) setupFeedsListener(userFeeds)
+    }
+    // Nested since each subscription is an encrypted child node.
+    user.get("public").next("feeds").on(feedsListener, true, {nested: true})
 
     return () => {
       // Cancel any pending stagger timeouts
       staggerTimeouts.forEach(id => clearTimeout(id))
 
       // Clean up all listeners
-      user.get("public").next("feeds").off(setupFeedsListener)
+      user.get("public").next("feeds").off(feedsListener)
 
       for (const [url, handler] of feedHandlers.entries()) {
         user.get([host, "feeds"]).next(url).off(handler)
@@ -348,57 +328,53 @@ const App = () => {
         user.get([host, "feedItems"]).next(url).next(currentDay).off(handler)
       }
     }
-  }, [host, loggedIn, code, currentDay])
+  }, [host, loggedIn, code, currentDay, dataKey])
 
   // Handle feed removal
   useEffect(() => {
-    if (!host || !loggedIn || !code) return
+    if (!host || !loggedIn || !code || !dataKey) return
 
     const handleAllFeeds = async allFeeds => {
       if (!allFeeds) return
 
-      for (const [url, feed] of Object.entries(allFeeds)) {
-        if (!url || !feed) continue
+      // Feeds removed by the host have an empty title.
+      const removed = Object.entries(allFeeds)
+        .filter(([url, feed]) => url && feed?.title === "")
+        .map(([url]) => url)
+      if (removed.length === 0) return
 
-        if (feed.title === "") {
-          // Check user's personal feed record
-          const userFeed = await user.get("public").next("feeds").next(url)
+      const entries = await user.get("public").next("feeds")
+      const userFeeds = await readFeeds(entries, dataKey)
+      for (const url of removed) {
+        // If the user is still subscribed, remove their subscription now
+        if (userFeeds[url]) {
+          await removeFeed(user, dataKey, url).catch(console.error)
 
-          // If user's feed is not yet marked as removed, do so now
-          if (userFeed && userFeed.title !== "") {
-            await user
-              .get("public")
-              .next("feeds")
-              .next(url)
-              .put({title: ""})
-              .catch(console.error)
+          // Remove from state
+          setFeeds(f => {
+            const newFeeds = {...f}
+            delete newFeeds[url]
+            return newFeeds
+          })
 
-            // Remove from state
-            setFeeds(f => {
-              const newFeeds = {...f}
-              delete newFeeds[url]
-              return newFeeds
-            })
-
-            // Notify server to lower subscriber count
-            try {
-              const signedUrl = await holster.SEA.sign(url, user.is)
-              const res = await fetch(
-                `${window.location.origin}/remove-subscriber`,
-                {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json;charset=utf-8",
-                  },
-                  body: JSON.stringify({code: code, url: signedUrl}),
+          // Notify server to lower subscriber count
+          try {
+            const signedUrl = await holster.SEA.sign(url, user.is)
+            const res = await fetch(
+              `${window.location.origin}/remove-subscriber`,
+              {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json;charset=utf-8",
                 },
-              )
-              if (!res.ok) {
-                console.error(res)
-              }
-            } catch (error) {
-              console.error(error)
+                body: JSON.stringify({code: code, url: signedUrl}),
+              },
+            )
+            if (!res.ok) {
+              console.error(res)
             }
+          } catch (error) {
+            console.error(error)
           }
         }
       }
@@ -409,7 +385,7 @@ const App = () => {
     return () => {
       user.get([host, "feeds"]).off(handleAllFeeds)
     }
-  }, [host, loggedIn, code])
+  }, [host, loggedIn, code, dataKey])
 
   // Processes days sequentially across all URLs with rate limiting.
   // Only advances to the next day when requested via requestMoreHistory.
@@ -532,27 +508,24 @@ const App = () => {
   }, [host, loggedIn])
 
   useEffect(() => {
-    if (!loggedIn) return
+    if (!loggedIn || !dataKey) return
 
-    const handler = items => {
+    // Decrypting is async, so only the latest update is applied.
+    let latestUpdate = 0
+    const handler = async items => {
       if (!items) return
-      const parsed = {}
-      for (const [guid, value] of Object.entries(items)) {
-        if (guid === "_" || !value) continue
-        try {
-          parsed[guid] = typeof value === "string" ? JSON.parse(value) : value
-        } catch (err) {
-          console.error(err)
-        }
-      }
-      setBookmarkItems(parsed)
+
+      const update = ++latestUpdate
+      const bookmarks = await readBookmarks(items, dataKey)
+      if (update === latestUpdate) setBookmarkItems(bookmarks)
     }
-    user.get("public").next("bookmarks").on(handler, true)
+    // Nested since each bookmark is an encrypted child node.
+    user.get("public").next("bookmarks").on(handler, true, {nested: true})
 
     return () => {
       user.get("public").next("bookmarks").off(handler)
     }
-  }, [loggedIn])
+  }, [loggedIn, dataKey])
 
   // Directly fetch a specific day for all given feed URLs. Used to pre-load
   // the day containing group.latest when a group's data arrives from Holster,
@@ -596,7 +569,7 @@ const App = () => {
         >
           <Routes>
             <Route
-              path="/invite"
+              path="/signup"
               element={
                 <FormLayout
                   loggedIn={!!user.is}
@@ -604,7 +577,7 @@ const App = () => {
                   setMode={setMode}
                   appBar={appBar}
                 >
-                  <RequestCode />
+                  <Signup user={user} />
                 </FormLayout>
               }
             />
@@ -718,6 +691,7 @@ const App = () => {
                     user={user}
                     host={host}
                     code={code}
+                    dataKey={dataKey}
                     mode={mode}
                     setMode={setMode}
                     appBar={appBar}

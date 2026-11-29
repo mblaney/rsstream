@@ -34,6 +34,10 @@ const {router, admin} = routerAdmin(holster, {
   mailBcc: process.env.MAIL_BCC,
   federatedHosts: process.env.FEDERATED_HOSTS,
   accountDefaults: {feeds: 10, subscribed: 0},
+  signup: process.env.SIGNUP === "true",
+  // Subscriptions are encrypted with each account's data key.
+  dataKeys: true,
+  authenticated,
 })
 
 function basicAuth(req, res, next) {
@@ -66,6 +70,15 @@ const TWO_WEEKS = 1209600000
 
 // Content hash cache to avoid processing unchanged data
 const contentHashCache = new Map()
+
+// Feeds are paused in Dobrado when none of their subscribers have read a
+// group for this long. Matches INACTIVE_PERIOD in browser Display.jsx.
+const INACTIVE_PERIOD = 2592000000
+// When activity tracking started, used for accounts that haven't read a
+// group since then. Set in authenticated.
+let activitySince = 0
+// Maps each account code to the newest read time across its groups.
+const lastRead = new Map()
 
 // Load hash cache from disk on startup
 async function loadHashCache() {
@@ -227,6 +240,9 @@ await loadHashCache()
 scheduleDailySentinelJob()
 
 const app = express()
+// The app runs behind a reverse proxy, so this lets holster-router's signup
+// rate limits see the caller's address rather than the proxy's.
+app.set("trust proxy", 1)
 app.use(express.json())
 app.use(express.static(path.join(dirname, "../browser/build")))
 app.use(router)
@@ -344,6 +360,9 @@ app.post("/add-feed", async (req, res) => {
       language: feed.add.language ?? "",
       image: feed.add.image ?? "",
       subscriber_count: 1,
+      // Dobrado adds feeds unpaused, including one that was removed while
+      // paused.
+      paused: false,
     }
     await user.get("feeds").next(feed.add.url).put(data)
     await user
@@ -391,12 +410,15 @@ app.post("/add-subscriber", async (req, res) => {
     return
   }
 
-  const feed = await user.get("feeds").next(url, {".": "subscriber_count"})
+  const feed = await user.get("feeds").next(url)
   if (!feed) {
     console.log("Feed not found for add-subscriber", url)
     res.end()
     return
   }
+
+  // The new subscriber is active, so the feed needs processing again.
+  if (feed.paused) await setPaused(url, false)
 
   await user
     .get("feeds")
@@ -932,4 +954,190 @@ function scheduleDailySentinelJob() {
       console.log("Error writing sentinels:", err),
     )
   }, nextMidnight - now)
+}
+
+// Called by holster-router once the host account has logged in.
+async function authenticated() {
+  activitySince = await user.get("activitySince")
+  if (!activitySince) {
+    activitySince = Date.now()
+    await user.get("activitySince").put(activitySince)
+  }
+
+  // Listen to each account's groups so a returning user's feeds are resumed
+  // as soon as they read a group. Accounts without feeds are skipped, since
+  // reading their missing groups would wait on every connected client. The
+  // nested listener runs this again when an account's subscribed count
+  // changes.
+  const listening = new Set()
+  user.get("accounts").on(
+    accounts => {
+      if (!accounts) return
+
+      for (const [code, account] of Object.entries(accounts)) {
+        if (!account?.pub || !account.subscribed || listening.has(code)) {
+          continue
+        }
+
+        listening.add(code)
+        user
+          .get([account.pub, "public"])
+          .next("groups")
+          .on(
+            groups =>
+              groupsUpdated(code, account, groups).catch(err =>
+                console.log("Error resuming feeds:", err),
+              ),
+            true,
+            {nested: true},
+          )
+      }
+    },
+    true,
+    {nested: true},
+  )
+
+  const updateFeeds = () =>
+    updatePausedFeeds().catch(err =>
+      console.log("Error updating paused feeds:", err),
+    )
+  updateFeeds()
+  setInterval(updateFeeds, 86400000)
+}
+
+function newestRead(groups) {
+  const reads = Object.values(groups ?? {}).map(g => g?.read || 0)
+  return Math.max(0, ...reads)
+}
+
+function inactive(read, now) {
+  return now - (read || activitySince) > INACTIVE_PERIOD
+}
+
+async function groupsUpdated(code, account, groups) {
+  const read = newestRead(groups)
+  const previous = lastRead.get(code)
+  if (previous !== undefined && read <= previous) return
+
+  lastRead.set(code, read)
+  // The first call only records where the account is up to, since the
+  // daily job already covers accounts that returned before a restart.
+  if (previous === undefined || !inactive(previous, read)) return
+
+  console.log(`[ACTIVITY] account ${code} returned, resuming its feeds`)
+  for (const url of await accountFeeds(code, account)) {
+    const feed = await user.get("feeds").next(url)
+    if (feed?.paused) await setPaused(url, false)
+  }
+}
+
+// Maps each account code to its data key. A key stays the same when it's
+// re-shared after a password reset, so it can be kept.
+const dataKeys = new Map()
+
+// Returns the data key holster-router shares with an account, which the
+// browser uses to encrypt its subscriptions. It's in SEA's pair format, the
+// same as holster-browser's useDataKey.
+async function dataKey(code, account) {
+  if (dataKeys.has(code)) return dataKeys.get(code)
+
+  const enc = await user.get("shared").next("data_key").next(code)
+  if (!enc) return null
+
+  const secret = await holster.SEA.secret(account, user.is)
+  const key = await holster.SEA.decrypt(enc, secret)
+  if (!key) return null
+
+  dataKeys.set(code, {epriv: key})
+  return dataKeys.get(code)
+}
+
+// Returns the feeds an account is subscribed to, matching readFeeds in the
+// browser's utils/userData.js.
+async function accountFeeds(code, account) {
+  const entries = await user.get([account.pub, "public"]).next("feeds")
+  const key = await dataKey(code, account)
+  const urls = []
+  for (const [k, value] of Object.entries(entries ?? {})) {
+    if (!k || k === "_" || !value) continue
+
+    // Subscriptions are encrypted, and keyed by an opaque id.
+    if (value.ct) {
+      const feed = key && (await holster.SEA.decrypt(value, key))
+      if (feed?.url) urls.push(feed.url)
+      continue
+    }
+    // Old plain entries are keyed by url, and an empty title means removed.
+    if (value.title !== "") urls.push(k)
+  }
+  return urls
+}
+
+// Pauses feeds that no active account subscribes to, and resumes paused feeds
+// that an active account subscribes to.
+async function updatePausedFeeds() {
+  if (!addFeedUrl || !addFeedID || !addFeedApiKey) {
+    console.log("Could not update paused feeds, env not set")
+    return
+  }
+
+  const accounts = await user.get("accounts")
+  const feeds = await user.get("feeds")
+  if (!accounts || !feeds) return
+
+  // Accounts one at a time, to avoid CPU spikes. Read times come from the
+  // groups listeners, and an account they haven't reported yet counts as
+  // active, which only delays pausing.
+  const now = Date.now()
+  const wanted = new Set()
+  for (const [code, account] of Object.entries(accounts)) {
+    if (!account?.pub || !account.subscribed) continue
+
+    const read = lastRead.get(code)
+    if (read !== undefined && inactive(read, now)) continue
+
+    for (const url of await accountFeeds(code, account)) wanted.add(url)
+  }
+
+  let paused = 0
+  let resumed = 0
+  for (const [url, feed] of Object.entries(feeds)) {
+    // Feeds without a title have been removed from Dobrado.
+    if (url === "_" || !feed?.title) continue
+
+    if (wanted.has(url) && feed.paused) {
+      await setPaused(url, false)
+      resumed++
+    } else if (!wanted.has(url) && !feed.paused) {
+      await setPaused(url, true)
+      paused++
+    }
+  }
+  console.log(`[ACTIVITY] paused ${paused} feeds, resumed ${resumed} feeds`)
+}
+
+async function setPaused(url, paused) {
+  if (!addFeedUrl || !addFeedID || !addFeedApiKey) return
+
+  const action = paused ? "pause-feed" : "resume-feed"
+  const res = await fetch(addFeedUrl, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: `id=${addFeedID}&key=${addFeedApiKey}&action=${action}&xmlUrl=${encodeURIComponent(url)}`,
+  })
+  const json = res.ok ? await res.json() : null
+  if (!json?.done) {
+    console.log(
+      "Error from",
+      addFeedUrl,
+      action,
+      url,
+      json?.error ?? res.statusText,
+    )
+    return
+  }
+
+  await user.get("feeds").next(url).put({paused})
 }

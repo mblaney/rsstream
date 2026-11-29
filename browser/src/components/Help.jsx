@@ -1,5 +1,6 @@
 import {useState} from "react"
 import Box from "@mui/material/Box"
+import Button from "@mui/material/Button"
 import Card from "@mui/material/Card"
 import CardContent from "@mui/material/CardContent"
 import Container from "@mui/material/Container"
@@ -33,6 +34,18 @@ const Help = ({loggedIn, mode, setMode, appBar}) => {
         />
       )}
       <Container maxWidth="md">
+        {!loggedIn && (
+          <Box
+            sx={{display: "flex", justifyContent: "flex-end", gap: 2, mt: 2}}
+          >
+            <Button href="/login" variant="outlined">
+              Log in
+            </Button>
+            <Button href="/signup" variant="contained">
+              Sign up
+            </Button>
+          </Box>
+        )}
         <Grid container>
           <Grid item xs={12}>
             <Card sx={{mt: 2}}>
@@ -60,10 +73,11 @@ const Help = ({loggedIn, mode, setMode, appBar}) => {
                       Thanks for checking out <b>RSStream</b>!
                     </Typography>
                     <Typography sx={{pb: 1}}>
-                      This web application aims to provide a great reading
-                      experience for content from all over the web. It's
-                      designed around grouping related feeds together so they
-                      can be read in a Really Simple Stream.
+                      RSStream is a feed reader and pod catcher that aims to
+                      provide a great reading and listening experience for
+                      content from all over the web. It's designed around
+                      grouping related feeds together so they can be read in a
+                      Really Simple Stream.
                     </Typography>
                     <Typography sx={{pb: 1}}>
                       RSStream is local first, which means when you're offline
@@ -71,19 +85,12 @@ const Help = ({loggedIn, mode, setMode, appBar}) => {
                       in without a network connection! It can be installed as an
                       app and syncs automatically between your devices.
                     </Typography>
-                    <Typography sx={{pb: 1}}>
+                    <Typography>
                       Feeds update in real time as new content is published. You
                       can search locally across groups, cache podcasts for
                       offline listening, and bookmark items to read later.
                       Unread counts are optional and can be turned off per
                       group, dark mode is also supported.
-                    </Typography>
-                    <Typography>
-                      You can <Link href="/login">log in here</Link> if you have
-                      an account, otherwise you will need a login code to{" "}
-                      <Link href="/register">register</Link>. You can request a{" "}
-                      <Link href="/invite">login code here</Link> and you will
-                      receive a reply when yours becomes available.
                     </Typography>
                   </Box>
                   <Box
@@ -139,48 +146,29 @@ const Help = ({loggedIn, mode, setMode, appBar}) => {
             <Card sx={{mt: 2}}>
               <CardContent>
                 <Typography variant="h6" sx={{pb: 1}}>
-                  Why login codes?
+                  Create an account
                 </Typography>
                 <Typography sx={{pb: 1}}>
                   Accounts are created in RSStream using a distributed database
                   called{" "}
-                  <Link href="https://github.com/mblaney/holster">Holster</Link>
-                  . Login codes provide a way to map Holster accounts to a known
-                  list of users. If you ever need to reset your password then
-                  your Holster account details will change but your login code
-                  remains the same. In a distributed system a password reset is
-                  a migration from one account to another, but since your login
-                  code doesn't change this can happen automatically and you
-                  won't notice this as a user.
-                </Typography>
-                <Typography sx={{pb: 1}}>
-                  If login codes are created for you they will appear on your
-                  settings page to share with new users. They will be removed
-                  automatically as they're claimed.
-                </Typography>
-              </CardContent>
-            </Card>
-          </Grid>
-          <Grid item xs={12}>
-            <Card sx={{mt: 2}}>
-              <CardContent>
-                <Typography variant="h6" sx={{pb: 1}}>
-                  Confirming your account
-                </Typography>
-                <Typography sx={{pb: 1}}>
-                  New accounts need to be confirmed before they can be allocated
-                  login codes. Confirming your account is done via email, which
-                  is provided during registration. Personal details such as your
-                  email address and confirmation codes are encrypted when stored
-                  in Holster.
-                </Typography>
-                <Typography sx={{pb: 1}}>
-                  Having an email address associated with your account means you
-                  can <Link href="/reset-password">reset your password</Link> if
+                  <Link href="https://holster.haza.website">Holster</Link>. Head
+                  over to the <Link href="/signup">Sign up</Link> page to get
+                  started. You will be sent a login code and asked to confirm
+                  your email. Personal details such as your email address are
+                  encrypted when stored in Holster. Having an email address
+                  associated with your account means you can{" "}
+                  <Link href="/reset-password">reset your password</Link> if
                   required. This is only necessary if you're logged out and
                   can't remember your password. Note that if you're logged in,
                   you can change your password via the{" "}
                   <Link href="/settings">settings page</Link>.
+                </Typography>
+                <Typography sx={{pb: 1}}>
+                  If you ever do need to reset your password, then your Holster
+                  account details will change but your login code remains the
+                  same. In a distributed system a password reset is a migration
+                  from one account to another, but since your login code doesn't
+                  change this is handled automatically.
                 </Typography>
               </CardContent>
             </Card>

@@ -89,20 +89,41 @@ describe("AddFeed Component", () => {
   })
 
   it("should render the feed input and submit button", () => {
-    render(<AddFeed user={mockUser} host="test-host" code="test-code" />)
+    render(
+      <AddFeed
+        user={mockUser}
+        host="test-host"
+        code="test-code"
+        dataKey={{epriv: "test-data-key"}}
+      />,
+    )
 
     expect(screen.getByRole("textbox", {name: /feed/i})).toBeTruthy()
     expect(screen.getByRole("button", {name: /submit/i})).toBeTruthy()
   })
 
   it("should disable submit button when input is empty", () => {
-    render(<AddFeed user={mockUser} host="test-host" code="test-code" />)
+    render(
+      <AddFeed
+        user={mockUser}
+        host="test-host"
+        code="test-code"
+        dataKey={{epriv: "test-data-key"}}
+      />,
+    )
 
     expect(screen.getByRole("button", {name: /submit/i})).toBeDisabled()
   })
 
   it("shows other feeds as checkboxes when multiple are discovered", async () => {
-    render(<AddFeed user={mockUser} host="test-host" code="test-code" />)
+    render(
+      <AddFeed
+        user={mockUser}
+        host="test-host"
+        code="test-code"
+        dataKey={{epriv: "test-data-key"}}
+      />,
+    )
 
     userEvent.type(
       screen.getByRole("textbox", {name: /feed/i}),
@@ -120,7 +141,14 @@ describe("AddFeed Component", () => {
   })
 
   it("does not list the added feed in the other feeds", async () => {
-    render(<AddFeed user={mockUser} host="test-host" code="test-code" />)
+    render(
+      <AddFeed
+        user={mockUser}
+        host="test-host"
+        code="test-code"
+        dataKey={{epriv: "test-data-key"}}
+      />,
+    )
 
     userEvent.type(
       screen.getByRole("textbox", {name: /feed/i}),
@@ -137,7 +165,14 @@ describe("AddFeed Component", () => {
   })
 
   it("shows Add selected button only when a checkbox is checked", async () => {
-    render(<AddFeed user={mockUser} host="test-host" code="test-code" />)
+    render(
+      <AddFeed
+        user={mockUser}
+        host="test-host"
+        code="test-code"
+        dataKey={{epriv: "test-data-key"}}
+      />,
+    )
 
     userEvent.type(
       screen.getByRole("textbox", {name: /feed/i}),
