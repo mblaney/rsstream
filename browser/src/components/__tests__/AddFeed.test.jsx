@@ -125,11 +125,11 @@ describe("AddFeed Component", () => {
       />,
     )
 
-    userEvent.type(
+    await userEvent.type(
       screen.getByRole("textbox", {name: /feed/i}),
       "https://example.com",
     )
-    userEvent.click(screen.getByRole("button", {name: /submit/i}))
+    await userEvent.click(screen.getByRole("button", {name: /submit/i}))
 
     await waitFor(() => {
       expect(screen.getByText(/added, other feeds found/i)).toBeTruthy()
@@ -150,11 +150,11 @@ describe("AddFeed Component", () => {
       />,
     )
 
-    userEvent.type(
+    await userEvent.type(
       screen.getByRole("textbox", {name: /feed/i}),
       "https://example.com",
     )
-    userEvent.click(screen.getByRole("button", {name: /submit/i}))
+    await userEvent.click(screen.getByRole("button", {name: /submit/i}))
 
     await waitFor(() => {
       expect(screen.getByText(/added, other feeds found/i)).toBeTruthy()
@@ -174,11 +174,11 @@ describe("AddFeed Component", () => {
       />,
     )
 
-    userEvent.type(
+    await userEvent.type(
       screen.getByRole("textbox", {name: /feed/i}),
       "https://example.com",
     )
-    userEvent.click(screen.getByRole("button", {name: /submit/i}))
+    await userEvent.click(screen.getByRole("button", {name: /submit/i}))
 
     await waitFor(() => {
       expect(screen.getByText(/added, other feeds found/i)).toBeTruthy()
@@ -186,7 +186,7 @@ describe("AddFeed Component", () => {
 
     expect(screen.queryByRole("button", {name: /add selected/i})).toBeNull()
 
-    userEvent.click(screen.getAllByRole("checkbox")[0])
+    await userEvent.click(screen.getAllByRole("checkbox")[0])
 
     await waitFor(() => {
       expect(screen.getByRole("button", {name: /add selected/i})).toBeTruthy()

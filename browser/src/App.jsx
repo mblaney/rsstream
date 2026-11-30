@@ -136,7 +136,11 @@ const App = () => {
         },
         components: {
           MuiCssBaseline: {
-            styleOverrides: {...baseStyleOverrides},
+            styleOverrides: {
+              ...baseStyleOverrides,
+              // Feed items often have content wider than the page.
+              p: {overflow: "hidden"},
+            },
           },
           MuiDivider: {
             styleOverrides: {

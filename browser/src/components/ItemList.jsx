@@ -11,6 +11,7 @@ import Item from "./Item"
 
 const ItemList = ({
   user,
+  host,
   dataKey,
   group,
   feeds,
@@ -66,8 +67,8 @@ const ItemList = ({
     if (e.photo) {
       found = true
       enclosure.photo = []
-      for (const [link, alt] of Object.entries(e.photo)) {
-        enclosure.photo.push({link: link, alt: alt})
+      for (const [id, alt] of Object.entries(e.photo)) {
+        enclosure.photo.push({id, alt})
       }
     }
     if (e.audio) {
@@ -511,7 +512,9 @@ const ItemList = ({
               isBookmarked={bookmarkItems ? i.guid in bookmarkItems : false}
               isBookmarkGroup={!!group?.bookmarks}
               bookmarkGroup={bookmarkGroup}
+              bookmarkItems={bookmarkItems}
               user={user}
+              host={host}
               dataKey={dataKey}
               searchQuery={searchQuery}
             />

@@ -14,11 +14,15 @@ import DeleteIcon from "@mui/icons-material/Delete"
 import DownloadForOfflineIcon from "@mui/icons-material/DownloadForOffline"
 import OfflinePinIcon from "@mui/icons-material/OfflinePin"
 import PersonIcon from "@mui/icons-material/Person"
+import MediaImage from "./MediaImage.jsx"
 import {urlAvatar} from "../utils/avatar.js"
 import {formatDate, decodeEntities} from "../utils/format.js"
 import {buildHighlighter, highlightText} from "../utils/highlight.jsx"
 import {
+  copyMedia,
   groupData,
+  itemMediaIds,
+  removeMediaCopy,
   saveBookmark,
   removeBookmark as deleteBookmark,
 } from "../utils/userData.js"
@@ -56,7 +60,9 @@ const Item = ({
   isBookmarked,
   isBookmarkGroup,
   bookmarkGroup,
+  bookmarkItems,
   user,
+  host,
   dataKey,
   searchQuery,
 }) => {
@@ -104,7 +110,25 @@ const Item = ({
   }
 
   const highlight = buildHighlighter(searchQuery)
-  const parseOptions = highlight ? {replace: highlight} : {}
+  // Bookmarks show their own copies of the host's media.
+  const mediaKey = isBookmarkGroup ? dataKey : undefined
+  const parseOptions = {
+    replace: node => {
+      const id = node.name === "img" && node.attribs["data-media-id"]
+      if (id) {
+        return (
+          <MediaImage
+            user={user}
+            host={host}
+            id={id}
+            alt={node.attribs.alt}
+            dataKey={mediaKey}
+          />
+        )
+      }
+      return highlight?.(node)
+    },
+  }
 
   const addBookmark = async () => {
     if (isBookmarked || !dataKey) return
@@ -158,12 +182,29 @@ const Item = ({
         .put(group, true)
         .catch(console.error)
     }
+
+    // Images the host hasn't stored yet are copied when the bookmark is shown.
+    for (const id of itemMediaIds(data)) {
+      await copyMedia(user, host, dataKey, id).catch(console.error)
+    }
   }
 
-  const removeBookmark = () => {
+  const removeBookmark = async () => {
     if (!dataKey) return
 
-    deleteBookmark(user, dataKey, item.guid).catch(console.error)
+    await deleteBookmark(user, dataKey, item.guid).catch(console.error)
+    // Copies are kept while other bookmarks use the same media.
+    const used = new Set()
+    for (const other of Object.values(bookmarkItems ?? {})) {
+      if (other?.guid === item.guid) continue
+
+      for (const id of itemMediaIds(other)) used.add(id)
+    }
+    for (const id of itemMediaIds(item)) {
+      if (used.has(id)) continue
+
+      await removeMediaCopy(user, dataKey, id).catch(console.error)
+    }
   }
 
   return (
@@ -274,14 +315,26 @@ const Item = ({
         )}
         {item.enclosure &&
           item.enclosure.photo &&
-          item.enclosure.photo.map(p => (
-            <img
-              key={p.link}
-              src={p.link}
-              alt={p.alt}
-              style={{maxWidth: "100%"}}
-            />
-          ))}
+          item.enclosure.photo.map(p =>
+            // Bookmarks saved before media was stored still have links.
+            p.id ? (
+              <MediaImage
+                key={p.id}
+                user={user}
+                host={host}
+                id={p.id}
+                alt={p.alt}
+                dataKey={mediaKey}
+              />
+            ) : (
+              <img
+                key={p.link}
+                src={p.link}
+                alt={p.alt}
+                style={{maxWidth: "100%"}}
+              />
+            ),
+          )}
         {item.enclosure &&
           item.enclosure.audio &&
           item.enclosure.audio.map(a =>

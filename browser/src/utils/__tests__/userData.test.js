@@ -1,6 +1,12 @@
 import {describe, it, expect, beforeAll} from "vitest"
+import SEA from "@mblaney/holster/src/sea.js"
 import {createTestUser} from "../../__tests__/setup"
 import {
+  chunkData,
+  copyMedia,
+  itemMediaIds,
+  mediaCopyId,
+  removeMediaCopy,
   readFeeds,
   saveFeed,
   removeFeed,
@@ -138,5 +144,55 @@ describe("userData", () => {
     await removeBookmark(user, key, oldGuid)
     entries = await user.get("public").next("bookmarks")
     expect(await readBookmarks(entries, key)).toEqual({})
+  })
+
+  it("finds the media an item uses", () => {
+    const photo = [
+      {id: "a", alt: ""},
+      {id: "c", alt: ""},
+    ]
+    const item = {
+      content: '<img data-media-id="a"><p>text</p><img data-media-id="b">',
+      enclosure: {photo},
+    }
+    expect(itemMediaIds(item)).toEqual(["a", "b", "c"])
+    // Old bookmarks have links instead of ids.
+    const old = {enclosure: {photo: [{link: "https://e.com"}]}}
+    expect(itemMediaIds(old)).toEqual([])
+  })
+
+  it("copies the host's media for a bookmark, encrypted", async () => {
+    // The test user stores media the same way the host does.
+    const host = user.is.pub
+    const id = "media-id"
+    await user.get("media").next(id).next("chunks").next(0).put({data: "AAAA"})
+    await user.get("media").next(id).next("chunks").next(1).put({data: "BBBB"})
+    const meta = {mimeType: "image/webp", size: 6, chunkCount: 2}
+    await user.get("media").next(id).next("meta").put(meta)
+
+    expect(await copyMedia(user, host, key, id)).toBe(true)
+
+    const copyId = await mediaCopyId(key, id)
+    expect(copyId).not.toBe(id)
+    const copy = await user.get("public").next("media").next(copyId)
+    expect(JSON.stringify(copy)).not.toContain("AAAA")
+    expect(JSON.stringify(copy)).not.toContain("image/webp")
+    expect(await SEA.decrypt(copy.meta, key)).toEqual(meta)
+    const chunks = []
+    for (const chunk of chunkData(copy.chunks)) {
+      chunks.push(await SEA.decrypt(chunk, key))
+    }
+    expect(chunks).toEqual(["AAAA", "BBBB"])
+
+    await removeMediaCopy(user, key, id)
+    const removed = await user.get("public").next("media").next(copyId)
+    expect(removed?.meta?.ct ?? null).toBe(null)
+    expect(chunkData(removed?.chunks).some(chunk => chunk?.ct)).toBe(false)
+  })
+
+  it("doesn't copy media the host hasn't stored", async () => {
+    const host = user.is.pub
+    await user.get("media").next("failed-id").next("meta").put({failed: true})
+    expect(await copyMedia(user, host, key, "failed-id")).toBe(false)
   })
 })

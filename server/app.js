@@ -1,4 +1,3 @@
-import crypto from "crypto"
 import express from "express"
 import fetch from "node-fetch"
 import path from "path"
@@ -6,16 +5,33 @@ import {fileURLToPath} from "url"
 import fs from "fs/promises"
 import Holster from "@mblaney/holster/src/holster.js"
 import routerAdmin from "@mblaney/holster-router"
+import {groupsUpdated, setPaused, updatePausedFeeds} from "./feeds.js"
+import {
+  TWO_WEEKS,
+  cleanupQueue,
+  createContentHash,
+  day,
+  itemPath,
+  mapCategory,
+  mapEnclosure,
+  processingCleanup,
+  removeDays,
+  scheduleCleanup,
+  scheduleDailySentinelJob,
+} from "./items.js"
+import {queueMedia, rewriteImages, startMedia} from "./media.js"
 
 const holster = Holster({
   secure: true,
-  memoryLimit: 1536,
   port: 8765,
   userLimit: true,
+  // In MB for each account, which includes copies of bookmarked images.
+  defaultLimit: 10,
 })
 const user = holster.user()
 const dirname = path.dirname(fileURLToPath(import.meta.url))
 const HASH_CACHE_FILE = path.join(dirname, ".hash_cache.json")
+const MEDIA_FILE = path.join(dirname, ".media.json")
 const USER_STORAGE_FILE = ".user_storage.json"
 const HOST_STORAGE_LIMIT = parseInt(process.env.HOST_STORAGE_LIMIT, 10) || 1024
 const addFeedUrl = process.env.ADD_FEED_URL
@@ -50,35 +66,17 @@ function basicAuth(req, res, next) {
   }
 }
 
-// removeDays is a set of days where old data has already been removed so that
-// holster doesn't need to be checked every time an item is added.
-const removeDays = new Set()
-
-// Cleanup queue to batch cleanup operations
-const cleanupQueue = new Set()
-const processingCleanup = new Set() // Track days currently being processed
-let cleanupTimer = null
-
 // Application-level caching and deduplication
 
 // Request deduplication - maps each item being processed to its start time
 const pendingRequests = new Map()
 
-// Items older than this are ignored and removed, and their content hashes
-// are kept for the same time.
-const TWO_WEEKS = 1209600000
-
 // Content hash cache to avoid processing unchanged data
 const contentHashCache = new Map()
 
-// Feeds are paused in Dobrado when none of their subscribers have read a
-// group for this long. Matches INACTIVE_PERIOD in browser Display.jsx.
-const INACTIVE_PERIOD = 2592000000
 // When activity tracking started, used for accounts that haven't read a
 // group since then. Set in authenticated.
 let activitySince = 0
-// Maps each account code to the newest read time across its groups.
-const lastRead = new Map()
 
 // Load hash cache from disk on startup
 async function loadHashCache() {
@@ -237,7 +235,7 @@ setInterval(async () => {
 
 // Load hash cache from disk to avoid reprocessing items on restart
 await loadHashCache()
-scheduleDailySentinelJob()
+scheduleDailySentinelJob(user)
 
 const app = express()
 // The app runs behind a reverse proxy, so this lets holster-router's signup
@@ -418,7 +416,7 @@ app.post("/add-subscriber", async (req, res) => {
   }
 
   // The new subscriber is active, so the feed needs processing again.
-  if (feed.paused) await setPaused(url, false)
+  if (feed.paused) await setPaused(user, url, false)
 
   await user
     .get("feeds")
@@ -624,8 +622,13 @@ app.post("/private/add-item", async (req, res) => {
     timestamp: now,
   })
 
-  // Process item directly (no queue)
-  await processItem(data, dayKey, itemKey, res)
+  // Items are written straight away, and their images fill in once stored.
+  const sources = rewriteImages(data)
+  if (await processItem(data, dayKey, itemKey, res)) {
+    queueMedia(user, itemPath(data.url, dayKey, data.guid), sources).catch(
+      err => console.log("Error queuing media:", err),
+    )
+  }
 
   const processingTime = Date.now() - startTime - totalThrottle
 
@@ -675,93 +678,7 @@ app.get("/{*splat}", (req, res) => {
 const port = process.env.PORT || 3000
 app.listen(port, () => console.log(`rsstream running on port ${port}`))
 
-// Optimized cleanup scheduler to batch operations and limit memory growth
-function scheduleCleanup(twoWeeksAgo) {
-  const removeKey = day(twoWeeksAgo)
-
-  // Skip if already processed or queued
-  if (removeDays.has(removeKey) || cleanupQueue.has(removeKey)) {
-    return
-  }
-
-  cleanupQueue.add(removeKey)
-
-  // Debounce cleanup operations to batch them
-  if (cleanupTimer) {
-    clearTimeout(cleanupTimer)
-  }
-
-  cleanupTimer = setTimeout(async () => {
-    const keysToProcess = Array.from(cleanupQueue)
-    cleanupQueue.clear()
-
-    console.log(`Processing cleanup for ${keysToProcess.length} day(s)`)
-
-    for (const key of keysToProcess) {
-      if (removeDays.has(key) || processingCleanup.has(key)) continue
-
-      processingCleanup.add(key) // Mark as currently processing
-      try {
-        await processCleanupForDay(key)
-        removeDays.add(key)
-      } catch (error) {
-        console.error(`Cleanup failed for day ${key}:`, error)
-        // Try the same day again shortly.
-        setTimeout(() => scheduleCleanup(key), 5000)
-      } finally {
-        processingCleanup.delete(key) // Remove from processing set
-      }
-    }
-
-    // Limit removeDays memory growth - keep only last 30 days of tracking
-    if (removeDays.size > 30) {
-      const sortedDays = Array.from(removeDays).sort()
-      const oldestDays = sortedDays.slice(0, sortedDays.length - 30)
-      oldestDays.forEach(d => removeDays.delete(d))
-    }
-  }, 1000) // 1 second debounce
-}
-
-async function processCleanupForDay(removeKey) {
-  const remove = await user.get("remove").next(removeKey)
-  if (!remove) return
-
-  const items = Object.values(remove).filter(item => item)
-  console.log(`Cleaning up ${items.length} items for day ${removeKey}`)
-
-  // Process cleanup in batches to avoid overwhelming the system
-  const BATCH_SIZE = 50
-  for (let i = 0; i < items.length; i += BATCH_SIZE) {
-    const batch = items.slice(i, i + BATCH_SIZE)
-
-    await Promise.allSettled(
-      batch.map(item =>
-        user
-          .get("feedItems")
-          .next(item.url)
-          .next(removeKey)
-          .next(item.guid)
-          .put(null),
-      ),
-    )
-
-    // Small delay between batches to prevent overwhelming the system
-    if (i + BATCH_SIZE < items.length) {
-      await new Promise(r => setTimeout(r, 10))
-    }
-  }
-
-  // Remove the cleanup tracking data (only if it existed)
-  try {
-    await user.get("remove").next(removeKey).put(null)
-  } catch (err) {
-    if (err.message !== `error ${removeKey} not found`) {
-      console.log(`Error removing cleanup key ${removeKey}:`, err)
-    }
-  }
-}
-
-// Direct processing function (no queue)
+// Direct processing function (no queue). Returns true when the item is saved.
 async function processItem(data, dayKey, itemKey, res) {
   const startTime = Date.now()
 
@@ -815,15 +732,17 @@ async function processItem(data, dayKey, itemKey, res) {
         saveErr.status === "rejected" ? saveErr.reason : saveErr.value,
       )
       res.status(500).send("Error saving item")
-    } else {
-      res.end()
-
-      // Schedule cleanup for later to avoid blocking the response
-      setImmediate(() => scheduleCleanup(Date.now() - TWO_WEEKS))
+      return false
     }
+
+    res.end()
+    // Schedule cleanup for later to avoid blocking the response
+    setImmediate(() => scheduleCleanup(user, Date.now() - TWO_WEEKS))
+    return true
   } catch (error) {
     console.log("Error processing item:", error)
     res.status(500).send("Error processing item")
+    return false
   } finally {
     // Clean up pending request
     pendingRequests.delete(itemKey)
@@ -861,101 +780,6 @@ function timeDbOperation(operation, operationName = "db-op") {
   })
 }
 
-function mapEnclosure(e) {
-  if (!e) return null
-
-  let found = false
-  let enclosure = {}
-
-  // Optimize by checking existence first before allocation
-  if (e.photo?.length > 0) {
-    enclosure.photo = {}
-    for (const p of e.photo) {
-      if (p?.link) {
-        found = true
-        enclosure.photo[p.link] = p.alt || ""
-      }
-    }
-  }
-  if (e.audio?.length > 0) {
-    enclosure.audio = {}
-    for (const a of e.audio) {
-      if (a) {
-        found = true
-        enclosure.audio[a] = true
-      }
-    }
-  }
-  if (e.video?.length > 0) {
-    enclosure.video = {}
-    for (const v of e.video) {
-      if (v) {
-        found = true
-        enclosure.video[v] = true
-      }
-    }
-  }
-  return found ? enclosure : null
-}
-
-function mapCategory(c) {
-  if (!c?.length) return null
-
-  let found = false
-  let category = {}
-  for (const value of c) {
-    if (value) {
-      found = true
-      category[value] = true
-    }
-  }
-  return found ? category : null
-}
-
-function createContentHash(data) {
-  const hashInput = `${data.title}|${data.content}|${data.author}|${data.permalink}`
-  return crypto.createHash("md5").update(hashInput).digest("hex")
-}
-
-// day is a helper function that returns the zero timestamp on the day of the
-// given timestamp. This is used because items are grouped by day to make it
-// easier for the browser to find recent items.
-function day(key) {
-  const t = new Date(+key)
-  return Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate())
-}
-
-// Write a sentinel value for each feed that has no items on a given day.
-// Clients receiving the sentinel can return immediately from local store on
-// future requests for that day, avoiding a network round-trip for empty days.
-// If real items later arrive for the day, they are stored alongside the
-// sentinel via HAM and clients will see them on their next session.
-async function writeSentinelsForDay(dayKey) {
-  const feedsNode = await user.get("feeds")
-  if (!feedsNode) return
-  const feedUrls = Object.keys(feedsNode).filter(k => k !== "_")
-  for (const url of feedUrls) {
-    const existing = await user.get("feedItems").next(url).next(dayKey)
-    if (!existing) {
-      await user.get("feedItems").next(url).next(dayKey).put({_empty: true})
-    }
-  }
-}
-
-// Runs at midnight UTC each day for the day that just completed, naturally
-// covering the 14-day history window over time. The next run is scheduled
-// first so an error doesn't stop the job.
-function scheduleDailySentinelJob() {
-  const now = Date.now()
-  const nextMidnight = day(now) + 86400000
-  setTimeout(() => {
-    scheduleDailySentinelJob()
-    writeSentinelsForDay(day(Date.now()) - 86400000).catch(err =>
-      console.log("Error writing sentinels:", err),
-    )
-  }, nextMidnight - now)
-}
-
 // Called by holster-router once the host account has logged in.
 async function authenticated() {
   activitySince = await user.get("activitySince")
@@ -985,8 +809,8 @@ async function authenticated() {
           .next("groups")
           .on(
             groups =>
-              groupsUpdated(code, account, groups).catch(err =>
-                console.log("Error resuming feeds:", err),
+              groupsUpdated(user, code, account, groups, activitySince).catch(
+                err => console.log("Error resuming feeds:", err),
               ),
             true,
             {nested: true},
@@ -998,146 +822,13 @@ async function authenticated() {
   )
 
   const updateFeeds = () =>
-    updatePausedFeeds().catch(err =>
+    updatePausedFeeds(user, activitySince).catch(err =>
       console.log("Error updating paused feeds:", err),
     )
   updateFeeds()
   setInterval(updateFeeds, 86400000)
-}
 
-function newestRead(groups) {
-  const reads = Object.values(groups ?? {}).map(g => g?.read || 0)
-  return Math.max(0, ...reads)
-}
-
-function inactive(read, now) {
-  return now - (read || activitySince) > INACTIVE_PERIOD
-}
-
-async function groupsUpdated(code, account, groups) {
-  const read = newestRead(groups)
-  const previous = lastRead.get(code)
-  if (previous !== undefined && read <= previous) return
-
-  lastRead.set(code, read)
-  // The first call only records where the account is up to, since the
-  // daily job already covers accounts that returned before a restart.
-  if (previous === undefined || !inactive(previous, read)) return
-
-  console.log(`[ACTIVITY] account ${code} returned, resuming its feeds`)
-  for (const url of await accountFeeds(code, account)) {
-    const feed = await user.get("feeds").next(url)
-    if (feed?.paused) await setPaused(url, false)
-  }
-}
-
-// Maps each account code to its data key. A key stays the same when it's
-// re-shared after a password reset, so it can be kept.
-const dataKeys = new Map()
-
-// Returns the data key holster-router shares with an account, which the
-// browser uses to encrypt its subscriptions. It's in SEA's pair format, the
-// same as holster-browser's useDataKey.
-async function dataKey(code, account) {
-  if (dataKeys.has(code)) return dataKeys.get(code)
-
-  const enc = await user.get("shared").next("data_key").next(code)
-  if (!enc) return null
-
-  const secret = await holster.SEA.secret(account, user.is)
-  const key = await holster.SEA.decrypt(enc, secret)
-  if (!key) return null
-
-  dataKeys.set(code, {epriv: key})
-  return dataKeys.get(code)
-}
-
-// Returns the feeds an account is subscribed to, matching readFeeds in the
-// browser's utils/userData.js.
-async function accountFeeds(code, account) {
-  const entries = await user.get([account.pub, "public"]).next("feeds")
-  const key = await dataKey(code, account)
-  const urls = []
-  for (const [k, value] of Object.entries(entries ?? {})) {
-    if (!k || k === "_" || !value) continue
-
-    // Subscriptions are encrypted, and keyed by an opaque id.
-    if (value.ct) {
-      const feed = key && (await holster.SEA.decrypt(value, key))
-      if (feed?.url) urls.push(feed.url)
-      continue
-    }
-    // Old plain entries are keyed by url, and an empty title means removed.
-    if (value.title !== "") urls.push(k)
-  }
-  return urls
-}
-
-// Pauses feeds that no active account subscribes to, and resumes paused feeds
-// that an active account subscribes to.
-async function updatePausedFeeds() {
-  if (!addFeedUrl || !addFeedID || !addFeedApiKey) {
-    console.log("Could not update paused feeds, env not set")
-    return
-  }
-
-  const accounts = await user.get("accounts")
-  const feeds = await user.get("feeds")
-  if (!accounts || !feeds) return
-
-  // Accounts one at a time, to avoid CPU spikes. Read times come from the
-  // groups listeners, and an account they haven't reported yet counts as
-  // active, which only delays pausing.
-  const now = Date.now()
-  const wanted = new Set()
-  for (const [code, account] of Object.entries(accounts)) {
-    if (!account?.pub || !account.subscribed) continue
-
-    const read = lastRead.get(code)
-    if (read !== undefined && inactive(read, now)) continue
-
-    for (const url of await accountFeeds(code, account)) wanted.add(url)
-  }
-
-  let paused = 0
-  let resumed = 0
-  for (const [url, feed] of Object.entries(feeds)) {
-    // Feeds without a title have been removed from Dobrado.
-    if (url === "_" || !feed?.title) continue
-
-    if (wanted.has(url) && feed.paused) {
-      await setPaused(url, false)
-      resumed++
-    } else if (!wanted.has(url) && !feed.paused) {
-      await setPaused(url, true)
-      paused++
-    }
-  }
-  console.log(`[ACTIVITY] paused ${paused} feeds, resumed ${resumed} feeds`)
-}
-
-async function setPaused(url, paused) {
-  if (!addFeedUrl || !addFeedID || !addFeedApiKey) return
-
-  const action = paused ? "pause-feed" : "resume-feed"
-  const res = await fetch(addFeedUrl, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: `id=${addFeedID}&key=${addFeedApiKey}&action=${action}&xmlUrl=${encodeURIComponent(url)}`,
-  })
-  const json = res.ok ? await res.json() : null
-  if (!json?.done) {
-    console.log(
-      "Error from",
-      addFeedUrl,
-      action,
-      url,
-      json?.error ?? res.statusText,
-    )
-    return
-  }
-
-  await user.get("feeds").next(url).put({paused})
+  startMedia(user, MEDIA_FILE).catch(err =>
+    console.log("Error starting media:", err),
+  )
 }

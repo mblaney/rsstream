@@ -1,0 +1,19 @@
+{
+  "name": "rsstream-bench",
+  "private": true,
+  "type": "module",
+  "description": "Benchmarks for storing feed images in holster",
+  "scripts": {
+    "fetch-images": "node fetch-images.js",
+    "bench": "node run.js"
+  },
+  "dependencies": {
+    "@mblaney/holster": "^3.1.0",
+    "sharp": "^0.34.5"
+  },
+  "prettier": {
+    "semi": false,
+    "bracketSpacing": false,
+    "arrowParens": "avoid"
+  }
+}

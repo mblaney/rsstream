@@ -120,7 +120,7 @@ describe("ItemList Component", () => {
     expect(container).toBeTruthy()
   })
 
-  it("should render with valid feed data", () => {
+  it("should render with valid feed data", async () => {
     const dayKey = Date.UTC(
       new Date().getUTCFullYear(),
       new Date().getUTCMonth(),
@@ -161,6 +161,8 @@ describe("ItemList Component", () => {
         maxHistoryReached={false}
       />,
     )
+    // Items set up the load more observer after 100ms, which updates state.
+    await act(() => new Promise(r => setTimeout(r, 150)))
 
     expect(container).toBeTruthy()
   })
@@ -385,6 +387,9 @@ describe("ItemList Component", () => {
           />,
         )
       })
+      // Matches set up the load more observer 100ms after the search runs,
+      // which updates state.
+      await act(() => new Promise(r => setTimeout(r, 150)))
 
       expect(document.body.textContent).toContain("Climate Change Report")
     })
@@ -405,6 +410,7 @@ describe("ItemList Component", () => {
           />,
         )
       })
+      await act(() => new Promise(r => setTimeout(r, 150)))
 
       expect(screen.queryByText("Sports Weekly")).toBeNull()
     })
@@ -429,6 +435,7 @@ describe("ItemList Component", () => {
           />,
         )
       })
+      await act(() => new Promise(r => setTimeout(r, 150)))
 
       expect(document.body.textContent).toContain("Climate Change Report")
       // feed2 item excluded because it's not in group.feeds

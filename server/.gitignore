@@ -4,8 +4,11 @@
 # storage
 /radata
 /.hash_cache.json
+/.media.json
+/.media.json.tmp
 /.user_storage.json
 /.user_limit.json
+/test/rsstream-test-*
 
 # misc
 *~

@@ -119,3 +119,63 @@ export async function removeBookmark(user, dataKey, guid) {
   await user.get("public").next("bookmarks").next(id).put(null)
   await removePlain(user, "bookmarks", guid)
 }
+
+// Returns the ids of the media stored by the host that an item uses.
+export function itemMediaIds(item) {
+  const ids = new Set()
+  const content = item.content ?? ""
+  for (const [, id] of content.matchAll(/data-media-id="([^"]+)"/g)) {
+    ids.add(id)
+  }
+  for (const photo of item.enclosure?.photo ?? []) {
+    if (photo.id) ids.add(photo.id)
+  }
+  return [...ids]
+}
+
+// Bookmarks keep their own copies of the host's media, since the host deletes
+// media once no feed items use it. Copies are stored the same way as the
+// host's media, but encrypted, under ids that can't be matched to the host's.
+export async function mediaCopyId(dataKey, id) {
+  const {epriv} = await SEA.work(dataKey.epriv, id, 1)
+  return epriv
+}
+
+// Returns the data in a media node's chunks in order.
+export function chunkData(chunks) {
+  return Object.keys(chunks ?? {})
+    .filter(idx => chunks[idx])
+    .sort((a, b) => a - b)
+    .map(idx => chunks[idx])
+}
+
+// Copies media stored by the host for a bookmark. Returns false when the host
+// doesn't have it.
+export async function copyMedia(user, host, dataKey, id) {
+  const meta = await user.get([host, "media"]).next(id).next("meta")
+  if (!meta?.mimeType) return false
+
+  const chunks = await user.get([host, "media"]).next(id).next("chunks")
+  const parts = chunkData(chunks)
+  if (parts.length !== meta.chunkCount) return false
+
+  const copyId = await mediaCopyId(dataKey, id)
+  for (const [idx, chunk] of parts.entries()) {
+    const enc = await SEA.encrypt(chunk.data, dataKey)
+    await user
+      .get("public")
+      .next("media")
+      .next(copyId)
+      .next("chunks")
+      .next(idx)
+      .put(enc)
+  }
+  const enc = await SEA.encrypt(meta, dataKey)
+  await user.get("public").next("media").next(copyId).next("meta").put(enc)
+  return true
+}
+
+export async function removeMediaCopy(user, dataKey, id) {
+  const copyId = await mediaCopyId(dataKey, id)
+  await user.get("public").next("media").next(copyId).put(null)
+}

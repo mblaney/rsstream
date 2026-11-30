@@ -473,6 +473,7 @@ const Display = ({
           historyDayLoaded={historyDayLoaded}
           maxHistoryReached={maxHistoryReached}
           user={user}
+          host={host}
           dataKey={dataKey}
           bookmarkItems={bookmarkItems}
           bookmarkGroup={groups.all.find(g => g.bookmarks) || null}
