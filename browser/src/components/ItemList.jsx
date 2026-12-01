@@ -22,6 +22,8 @@ const ItemList = ({
   bookmarkItems,
   bookmarkGroup,
   searchQuery,
+  // The app bar's text as it's typed, which is highlighted in the items shown.
+  filter,
 }) => {
   const sort = (a, b) => a.timestamp - b.timestamp
   const [items, updateItem] = useReducer(reducer(sort), init)
@@ -517,6 +519,7 @@ const ItemList = ({
               host={host}
               dataKey={dataKey}
               searchQuery={searchQuery}
+              filter={filter}
             />
           ))}
       </Grid>

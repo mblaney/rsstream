@@ -1,5 +1,5 @@
-import {useEffect, useState} from "react"
-import parse from "html-react-parser"
+import {useState} from "react"
+import parse, {attributesToProps} from "html-react-parser"
 import {red} from "@mui/material/colors"
 import Avatar from "@mui/material/Avatar"
 import Box from "@mui/material/Box"
@@ -11,10 +11,10 @@ import Typography from "@mui/material/Typography"
 import BookmarkIcon from "@mui/icons-material/Bookmark"
 import BookmarkBorderIcon from "@mui/icons-material/BookmarkBorder"
 import DeleteIcon from "@mui/icons-material/Delete"
-import DownloadForOfflineIcon from "@mui/icons-material/DownloadForOffline"
-import OfflinePinIcon from "@mui/icons-material/OfflinePin"
 import PersonIcon from "@mui/icons-material/Person"
+import {ZoomableImage} from "./ImageViewer.jsx"
 import MediaImage from "./MediaImage.jsx"
+import MediaPlayer from "./MediaPlayer.jsx"
 import {urlAvatar} from "../utils/avatar.js"
 import {formatDate, decodeEntities} from "../utils/format.js"
 import {buildHighlighter, highlightText} from "../utils/highlight.jsx"
@@ -65,64 +65,65 @@ const Item = ({
   host,
   dataKey,
   searchQuery,
+  filter,
 }) => {
   const [showMore, setShowMore] = useState(false)
-  const [savedAudio, setSavedAudio] = useState(new Set())
-  const [savingAudio, setSavingAudio] = useState(new Set())
   const stripped =
     item.content && decodeEntities(item.content.replace(/(<([^>]+)>)/g, ""))
-  useEffect(() => {
-    if (!("caches" in window) || !item.enclosure?.audio) return
-    ;(async () => {
-      const cached = new Set()
-      for (const a of item.enclosure.audio) {
-        if (a.startsWith("https") && (await caches.match(a))) cached.add(a)
-      }
-      setSavedAudio(cached)
-    })()
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const saveForOffline = async (url, name) => {
-    setSavingAudio(s => new Set(s).add(url))
-    try {
-      const cache = await caches.open("audio")
-      const response = await fetch(url)
-      if (response.ok) {
-        const headers = new Headers(response.headers)
-        headers.set("x-cache-name", name)
-        const named = new Response(response.body, {
-          status: response.status,
-          statusText: response.statusText,
-          headers,
-        })
-        await cache.put(url, named)
-        setSavedAudio(s => new Set(s).add(url))
-      }
-    } catch (e) {
-      console.error("Failed to cache audio", e)
-    } finally {
-      setSavingAudio(s => {
-        const next = new Set(s)
-        next.delete(url)
-        return next
-      })
-    }
+  // Shown in the operating system's media controls.
+  const playerInfo = {
+    title:
+      decodeEntities((item.title ?? "").replace(/(<([^>]+)>)/g, "")) ||
+      item.feedTitle,
+    artist: item.feedTitle,
+    artwork: item.feedImage,
   }
 
-  const highlight = buildHighlighter(searchQuery)
-  // Bookmarks show their own copies of the host's media.
+  // Highlights the search, or the app bar's text as it's typed.
+  const query = searchQuery || filter
+  const highlight = buildHighlighter(query)
+  // Bookmarks use their own copies of the host's media when the host doesn't
+  // have it.
   const mediaKey = isBookmarkGroup ? dataKey : undefined
   const parseOptions = {
     replace: node => {
-      const id = node.name === "img" && node.attribs["data-media-id"]
-      if (id) {
+      if (node.name === "img" && node.attribs["data-media-id"]) {
         return (
           <MediaImage
             user={user}
             host={host}
-            id={id}
+            id={node.attribs["data-media-id"]}
             alt={node.attribs.alt}
+            width={node.attribs.width}
+            height={node.attribs.height}
             dataKey={mediaKey}
+          />
+        )
+      }
+      // Images the host doesn't store, from old items.
+      if (node.name === "img" && node.attribs.src) {
+        return <ZoomableImage {...attributesToProps(node.attribs)} />
+      }
+      if (node.name === "audio" || node.name === "video") {
+        // The media is on the element or its first source.
+        const source = node.children.find(
+          child => child.name === "source" && child.attribs["data-media-id"],
+        )
+        const id =
+          node.attribs["data-media-id"] ?? source?.attribs["data-media-id"]
+        if (!id) return
+
+        return (
+          <MediaPlayer
+            user={user}
+            host={host}
+            id={id}
+            kind={node.name}
+            posterId={node.attribs["data-poster-id"]}
+            dataKey={dataKey}
+            bookmark={isBookmarkGroup}
+            info={playerInfo}
+            itemKey={item.key}
           />
         )
       }
@@ -211,6 +212,7 @@ const Item = ({
     <Grid
       item
       xs={12}
+      data-item-key={item.key}
       ref={node => {
         if (node) {
           itemRefs.current.set(item.key, node)
@@ -240,11 +242,8 @@ const Item = ({
             }}
           >
             {item.author
-              ? highlightText(
-                  item.author.replace(/^https?:\/\//, ""),
-                  searchQuery,
-                )
-              : highlightText(item.feedTitle, searchQuery)}
+              ? highlightText(item.author.replace(/^https?:\/\//, ""), query)
+              : highlightText(item.feedTitle, query)}
           </Typography>
           {isBookmarkGroup ? (
             <IconButton
@@ -297,7 +296,7 @@ const Item = ({
         )}
         {item.content && stripped.length > 1200 && !showMore && (
           <Typography>
-            {highlightText(stripped.substring(0, 800), searchQuery)}...{" "}
+            {highlightText(stripped.substring(0, 800), query)}...{" "}
             <Link
               component="button"
               onClick={() => {
@@ -327,73 +326,46 @@ const Item = ({
                 dataKey={mediaKey}
               />
             ) : (
-              <img
-                key={p.link}
-                src={p.link}
-                alt={p.alt}
-                style={{maxWidth: "100%"}}
+              <ZoomableImage key={p.link} src={p.link} alt={p.alt} />
+            ),
+          )}
+        {["audio", "video"].map(kind =>
+          (item.enclosure?.[kind] ?? []).map(source =>
+            // Bookmarks saved before media was stored still have links.
+            !source.includes("://") ? (
+              <MediaPlayer
+                key={source}
+                user={user}
+                host={host}
+                id={source}
+                kind={kind}
+                dataKey={dataKey}
+                bookmark={isBookmarkGroup}
+                info={playerInfo}
+                itemKey={item.key}
               />
-            ),
-          )}
-        {item.enclosure &&
-          item.enclosure.audio &&
-          item.enclosure.audio.map(a =>
-            a.startsWith("https") ? (
-              <Box key={a} sx={{display: "flex", alignItems: "center", gap: 1}}>
-                <audio
-                  controls
-                  crossOrigin="anonymous"
-                  src={a}
-                  style={{flexGrow: 1}}
-                ></audio>
-                {"caches" in window && (
-                  <IconButton
-                    size="small"
-                    disabled={savingAudio.has(a)}
-                    onClick={() => saveForOffline(a, item.title || item.url)}
-                    title={
-                      savedAudio.has(a)
-                        ? "Saved for offline"
-                        : "Save for offline"
-                    }
-                    sx={
-                      savedAudio.has(a)
-                        ? {color: "success.main"}
-                        : savingAudio.has(a)
-                          ? {"&.Mui-disabled": {color: "warning.main"}}
-                          : {}
-                    }
-                  >
-                    {savedAudio.has(a) ? (
-                      <OfflinePinIcon fontSize="small" />
-                    ) : (
-                      <DownloadForOfflineIcon fontSize="small" />
-                    )}
-                  </IconButton>
-                )}
-              </Box>
-            ) : (
-              <Link href={a} target="_blank">
-                {a}
-              </Link>
-            ),
-          )}
-        {item.enclosure &&
-          item.enclosure.video &&
-          item.enclosure.video.map(v =>
-            v.startsWith("https") ? (
-              <video
-                key={v}
+            ) : source.startsWith("https") && kind === "audio" ? (
+              <audio
+                key={source}
                 controls
-                src={v}
+                crossOrigin="anonymous"
+                src={source}
+                style={{width: "100%"}}
+              ></audio>
+            ) : source.startsWith("https") ? (
+              <video
+                key={source}
+                controls
+                src={source}
                 style={{maxWidth: "100%"}}
               ></video>
             ) : (
-              <Link href={v} target="_blank">
-                {v}
+              <Link key={source} href={source} target="_blank">
+                {source}
               </Link>
             ),
-          )}
+          ),
+        )}
       </Box>
       {item.key === newFrom && (
         <Divider

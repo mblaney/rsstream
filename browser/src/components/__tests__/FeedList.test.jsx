@@ -199,4 +199,49 @@ describe("FeedList Component", () => {
     const toggle = screen.getByLabelText(/show unread count/i)
     expect(toggle.checked).toBe(true)
   })
+
+  it("shows only the feeds that match the app bar's text", async () => {
+    const appFeeds = {
+      "https://example.com/climate": {title: "Climate Weekly"},
+      "https://example.com/sport": {title: "Sport Daily"},
+    }
+    const {container} = render(
+      <FeedList
+        user={user}
+        code="test-code"
+        groups={{all: []}}
+        showGroupList={mockShowGroupList}
+        appFeeds={appFeeds}
+        filter="bbc"
+      />,
+    )
+
+    // A default feed matches, by title or address.
+    await waitFor(() => expect(container.textContent).toContain("BBC News"))
+    expect(container.textContent).not.toContain("Climate Weekly")
+    expect(container.textContent).not.toContain("TechCrunch")
+    // Default groups without a match aren't shown.
+    expect(screen.queryByRole("heading", {name: "Tech"})).toBeNull()
+    expect(container.querySelector("mark").textContent).toBe("BBC")
+  })
+
+  it("matches the subscribed feeds too", async () => {
+    const appFeeds = {
+      "https://example.com/climate": {title: "Climate Weekly"},
+      "https://example.com/sport": {title: "Sport Daily"},
+    }
+    const {container} = render(
+      <FeedList
+        user={user}
+        code="test-code"
+        groups={{all: []}}
+        showGroupList={mockShowGroupList}
+        appFeeds={appFeeds}
+        filter="climate"
+      />,
+    )
+
+    await waitFor(() => expect(container.textContent).toContain("Weekly"))
+    expect(container.textContent).not.toContain("Sport Daily")
+  })
 })

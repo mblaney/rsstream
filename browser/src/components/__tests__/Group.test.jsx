@@ -266,4 +266,24 @@ describe("Group Component", () => {
 
     expect(container.textContent).toContain("999")
   })
+
+  it("highlights the app bar's text in its name and summary", () => {
+    const group = {
+      key: "test-group",
+      name: "Climate news",
+      feeds: [],
+      timestamp: Date.now(),
+      text: "A climate report",
+    }
+
+    const {container} = render(
+      <Group group={group} setGroup={mockSetGroup} highlight="climate" />,
+    )
+
+    const marks = container.querySelectorAll("mark")
+    expect([...marks].map(mark => mark.textContent)).toEqual([
+      "Climate",
+      "climate",
+    ])
+  })
 })

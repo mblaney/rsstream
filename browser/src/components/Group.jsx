@@ -9,9 +9,11 @@ import BookmarkIcon from "@mui/icons-material/Bookmark"
 import PersonIcon from "@mui/icons-material/Person"
 import GroupIcon from "@mui/icons-material/Group"
 import {formatDate} from "../utils/format.js"
+import {highlightText} from "../utils/highlight.jsx"
 import {toColor} from "../utils/avatar.js"
 
-const Group = ({group, setGroup}) => {
+// highlight is text from the app bar's search, shown highlighted.
+const Group = ({group, setGroup, highlight}) => {
   return (
     <ListItem
       key={group.key}
@@ -38,7 +40,9 @@ const Group = ({group, setGroup}) => {
         <ListItemText
           primary={
             <Typography variant="h6" component="div" sx={{display: "flex"}}>
-              <span style={{flexGrow: 1}}>{group.name || "Untitled"}</span>
+              <span style={{flexGrow: 1}}>
+                {highlightText(group.name || "Untitled", highlight)}
+              </span>
               <Typography
                 variant="body2"
                 sx={{color: "text.secondary"}}
@@ -51,7 +55,10 @@ const Group = ({group, setGroup}) => {
           secondary={
             <Typography component="div" sx={{display: "flex"}}>
               <span style={{flexGrow: 1}}>
-                {`${group.author ? `${group.author.replace(/^https?:\/\//, "")}: ` : ""}${group.text || ""}`}
+                {highlightText(
+                  `${group.author ? `${group.author.replace(/^https?:\/\//, "")}: ` : ""}${group.text || ""}`,
+                  highlight,
+                )}
               </span>
               {group.showCount !== false && group.count > 0 && (
                 <Avatar

@@ -113,26 +113,4 @@ describe("Settings Component", () => {
     )
     expect(screen.queryByText(/feeds can be subscribed/)).toBeNull()
   })
-
-  it("renders cache storage card when cache api is available", async () => {
-    globalThis.caches = {
-      has: vi.fn().mockResolvedValue(false),
-      keys: vi.fn().mockResolvedValue([]),
-      open: vi.fn(),
-      delete: vi.fn(),
-    }
-
-    const {findByText} = render(
-      <AppSettings
-        user={user}
-        host=""
-        code=""
-        mode="light"
-        setMode={vi.fn()}
-      />,
-    )
-    expect(await findByText("Cache storage")).toBeTruthy()
-
-    delete globalThis.caches
-  })
 })

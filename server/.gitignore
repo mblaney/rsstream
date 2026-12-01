@@ -6,6 +6,9 @@
 /.hash_cache.json
 /.media.json
 /.media.json.tmp
+/.media-downloads
+/.items.json
+/.items.json.tmp
 /.user_storage.json
 /.user_limit.json
 /test/rsstream-test-*

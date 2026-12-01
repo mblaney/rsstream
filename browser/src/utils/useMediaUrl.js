@@ -19,39 +19,82 @@ function update(entry, state) {
   for (const listener of entry.listeners) listener()
 }
 
-function ready(entry, parts, mimeType) {
+// The size is known from meta, before the data has arrived.
+function sized(entry, meta) {
+  if (entry.width || !meta?.width || !meta?.height) return
+
+  update(entry, {width: meta.width, height: meta.height})
+}
+
+function ready(entry, parts, meta) {
   if (entry.status === "ready" || entry.refCount === 0) return
 
   entry.stop()
-  const blob = new Blob(parts.map(base64ToBytes), {type: mimeType})
-  update(entry, {status: "ready", url: URL.createObjectURL(blob)})
+  const blob = new Blob(parts.map(base64ToBytes), {type: meta.mimeType})
+  update(entry, {
+    status: "ready",
+    url: URL.createObjectURL(blob),
+    width: meta.width ?? entry.width,
+    height: meta.height ?? entry.height,
+  })
 }
 
-// Listens for the host's media, which the server writes meta for once an
-// image is stored, or failed. Meta without a mimeType has been deleted.
-function listenToHost(user, host, id, dataKey, entry) {
+// Copies the host's media for a bookmark that doesn't have its own copy yet.
+async function keepCopy(user, host, dataKey, id) {
+  const copyId = await mediaCopyId(dataKey, id)
+  const copy = await user.get("public").next("media").next(copyId).next("meta")
+  if (!copy?.ct) await copyMedia(user, host, dataKey, id)
+}
+
+// Reads the host's media in one request, which resolves its meta and chunks
+// in parallel. Media that isn't stored yet is listened for, since the server
+// writes meta once it's stored, or failed. Meta without a mimeType has been
+// deleted. fallback is called when the host's media can't be used, for a
+// bookmark to use its own copy.
+function listenToHost(user, host, id, dataKey, entry, fallback) {
+  const show = (meta, chunks) => {
+    const parts = chunkData(chunks).map(chunk => chunk.data)
+    if (parts.length !== meta.chunkCount) return
+
+    if (dataKey && !entry.kept) {
+      entry.kept = true
+      keepCopy(user, host, dataKey, id).catch(console.error)
+    }
+    ready(entry, parts, meta)
+  }
   const handler = async meta => {
     if (!meta || entry.status === "ready") return
 
     if (!meta.mimeType) {
       update(entry, {status: "failed"})
+      fallback?.()
       return
     }
 
-    const chunks = await user.get([host, "media"]).next(id).next("chunks")
-    const parts = chunkData(chunks).map(chunk => chunk.data)
-    if (parts.length !== meta.chunkCount) return
-
-    // A bookmark that didn't have its own copy yet gets one.
-    if (dataKey && entry.status === "loading" && !entry.copied) {
-      entry.copied = true
-      copyMedia(user, host, dataKey, id).catch(console.error)
-    }
-    ready(entry, parts, meta.mimeType)
+    sized(entry, meta)
+    show(meta, await user.get([host, "media"]).next(id).next("chunks"))
   }
+
+  let listening = false
   const meta = () => user.get([host, "media"]).next(id).next("meta")
-  meta().on(handler, true)
-  return () => meta().off(handler)
+  user
+    .get([host, "media"])
+    .next(id)
+    .then(media => {
+      if (entry.status === "ready" || entry.refCount === 0) return
+
+      if (media?.meta?.mimeType && media.chunks) {
+        sized(entry, media.meta)
+        show(media.meta, media.chunks)
+        if (entry.status === "ready") return
+      }
+      fallback?.()
+      listening = true
+      meta().on(handler, true)
+    })
+  return () => {
+    if (listening) meta().off(handler)
+  }
 }
 
 // Listens for a bookmark's own copy of the media.
@@ -62,6 +105,7 @@ function listenToCopy(user, copyId, dataKey, entry) {
     const meta = await SEA.decrypt(enc, dataKey)
     if (!meta?.mimeType) return
 
+    sized(entry, meta)
     const chunks = await user
       .get("public")
       .next("media")
@@ -73,8 +117,7 @@ function listenToCopy(user, copyId, dataKey, entry) {
     }
     if (parts.length !== meta.chunkCount || parts.includes(null)) return
 
-    entry.copied = true
-    ready(entry, parts, meta.mimeType)
+    ready(entry, parts, meta)
   }
   const meta = () => user.get("public").next("media").next(copyId).next("meta")
   meta().on(handler, true)
@@ -89,18 +132,25 @@ function acquire(user, host, id, dataKey) {
   }
 
   entry = {status: "loading", url: null, refCount: 1, listeners: new Set()}
-  const stops = [listenToHost(user, host, id, dataKey, entry)]
+  const stops = []
   entry.stop = () => {
     for (const stop of stops) stop()
     stops.length = 0
   }
-  if (dataKey) {
+  // A bookmark uses the host's media while it's there, and its own copy only
+  // when it isn't.
+  let copying = false
+  const fallback = () => {
+    if (!dataKey || copying) return
+
+    copying = true
     mediaCopyId(dataKey, id).then(copyId => {
       if (entry.status !== "ready" && entry.refCount > 0) {
         stops.push(listenToCopy(user, copyId, dataKey, entry))
       }
     })
   }
+  stops.push(listenToHost(user, host, id, dataKey, entry, fallback))
   cache.set(id, entry)
   return entry
 }
@@ -117,9 +167,10 @@ function release(id) {
   if (entry.url) URL.revokeObjectURL(entry.url)
 }
 
-// Returns {status, url} for a media id stored by the host, where status is
-// loading, ready or failed. Pass dataKey for a bookmark, which also has its
-// own copy.
+// Returns {status, url, width, height} for a media id stored by the host,
+// where status is loading, ready or failed. The size is known once its meta
+// arrives, which can be before the rest of it. Pass dataKey for a bookmark,
+// which also has its own copy.
 export function useMediaUrl(user, host, id, dataKey) {
   const [state, setState] = useState({status: "loading", url: null})
 
@@ -127,7 +178,13 @@ export function useMediaUrl(user, host, id, dataKey) {
     if (!host || !id) return
 
     const entry = acquire(user, host, id, dataKey)
-    const listener = () => setState({status: entry.status, url: entry.url})
+    const listener = () =>
+      setState({
+        status: entry.status,
+        url: entry.url,
+        width: entry.width,
+        height: entry.height,
+      })
     entry.listeners.add(listener)
     listener()
     return () => {

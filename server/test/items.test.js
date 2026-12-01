@@ -1,16 +1,20 @@
 import assert from "node:assert/strict"
+import fs from "node:fs/promises"
+import path from "node:path"
 import {describe, test} from "node:test"
 import {
+  ITEM_LIMIT,
   createContentHash,
   day,
+  itemPath,
+  itemStored,
   mapCategory,
   mapEnclosure,
-  processCleanupForDay,
-  removeDays,
-  scheduleCleanup,
-  writeSentinelsForDay,
+  removeFeedItems,
+  startItems,
 } from "../items.js"
-import {startHolster} from "./helpers.js"
+import {mediaId, queueMedia, startMedia} from "../media.js"
+import {startHolster, startServer} from "./helpers.js"
 
 describe("item data", () => {
   test("maps enclosures sent by Dobrado", () => {
@@ -54,63 +58,99 @@ describe("item data", () => {
   })
 })
 
-describe("item cleanup", async () => {
-  const {user} = await startHolster("host")
-  const url = "https://e.com/feed"
+describe("item limit", async () => {
+  const {user, dir} = await startHolster("host")
+  const itemsFile = path.join(dir, ".items.json")
+  const mediaFile = path.join(dir, ".media.json")
+  await startItems(itemsFile)
+  await startMedia(user, mediaFile)
+  // Media addresses that fail straight away, which still counts as stored.
+  const base = await startServer((req, res) => res.writeHead(404).end())
 
-  // Stores an item the same way /private/add-item does.
-  async function addItem(dayKey, guid) {
-    await user
-      .get("feedItems")
-      .next(url)
-      .next(dayKey)
-      .next(guid)
-      .put(JSON.stringify({guid, url}))
-    await user.get("remove").next(dayKey).put({guid, url}, true)
+  const day1 = Date.UTC(2026, 0, 1)
+  const day2 = Date.UTC(2026, 0, 2)
+  const day3 = Date.UTC(2026, 0, 3)
+  const guids = (prefix, count) =>
+    Array.from({length: count}, (_, i) => `${prefix}-${i}`)
+  const feedDays = async url => {
+    const days = await user.get("feedDays").next(url)
+    return Object.fromEntries(
+      Object.entries(days ?? {}).filter(([, count]) => count),
+    )
+  }
+  const dayItems = (url, dayKey) => user.get("feedItems").next(url).next(dayKey)
+  const saved = async file => JSON.parse(await fs.readFile(file, "utf8"))
+
+  // Stores items the same way /private/add-item does.
+  async function store(url, dayKey, items) {
+    for (const guid of items) {
+      await user
+        .get("feedItems")
+        .next(url)
+        .next(dayKey)
+        .next(guid)
+        .put(JSON.stringify({guid, url}))
+      await itemStored(user, url, dayKey)
+    }
   }
 
-  test("removes a day's items and its remove list", async () => {
-    const dayKey = Date.UTC(2026, 0, 1)
-    await addItem(dayKey, "one")
-    await addItem(dayKey, "two")
-    assert.ok((await user.get("feedItems").next(url).next(dayKey)).two)
+  test("counts a feed's items on each day", async () => {
+    const url = "https://count.com/feed"
+    await store(url, day1, ["a", "b", "c"])
+    // An item that's sent again isn't counted twice.
+    await store(url, day1, ["b"])
+    await store(url, day2, ["d"])
 
-    await processCleanupForDay(user, dayKey)
-
-    const items = await user.get("feedItems").next(url).next(dayKey)
-    assert.equal(items?.one ?? null, null)
-    assert.equal(items?.two ?? null, null)
-    assert.equal(await user.get("remove").next(dayKey), null)
+    assert.deepEqual(await feedDays(url), {[day1]: 3, [day2]: 1})
+    assert.deepEqual((await saved(itemsFile))[url], {[day1]: 3, [day2]: 1})
   })
 
-  test("schedules cleanup once for a day", async () => {
-    const dayKey = Date.UTC(2026, 0, 2)
-    await addItem(dayKey, "three")
-    assert.ok((await user.get("feedItems").next(url).next(dayKey)).three)
+  test("removes a feed's oldest days, and their media, over the limit", async () => {
+    const url = "https://limit.com/feed"
+    const src = `${base}/old.jpg`
+    const oldItem = itemPath(url, day1, "old-0")
+    const sources = new Map([[mediaId(src), {src, type: "image"}]])
+    await queueMedia(user, oldItem, sources)
+    await store(url, day1, guids("old", 50))
+    await store(url, day2, guids("middle", 60))
+    assert.ok((await saved(mediaFile)).items[oldItem])
 
-    scheduleCleanup(user, dayKey + 1000)
-    scheduleCleanup(user, dayKey + 2000)
-    // Cleanup is debounced by a second.
-    await new Promise(resolve => setTimeout(resolve, 1500))
+    // The newest two days have 110 items, which is enough without the oldest.
+    await store(url, day3, guids("new", 50))
 
-    assert.ok(removeDays.has(dayKey))
-    const items = await user.get("feedItems").next(url).next(dayKey)
-    assert.equal(items?.three ?? null, null)
+    assert.deepEqual(await feedDays(url), {[day2]: 60, [day3]: 50})
+    const removed = await dayItems(url, day1)
+    assert.equal(removed?.["old-0"] ?? null, null)
+    assert.ok((await dayItems(url, day2))["middle-0"])
+    assert.equal((await saved(mediaFile)).items[oldItem], undefined)
+    assert.equal((await saved(itemsFile))[url][day1], undefined)
   })
 
-  test("writes a sentinel for feeds with no items on a day", async () => {
-    const dayKey = Date.UTC(2026, 0, 3)
-    const other = "https://f.com/feed"
-    await user.get("feeds").put({[url]: {title: "E"}, [other]: {title: "F"}})
-    await addItem(dayKey, "four")
+  test("keeps the newest day however many items it has", async () => {
+    const url = "https://busy.com/feed"
+    await store(url, day1, ["yesterday"])
+    await store(url, day2, guids("today", ITEM_LIMIT + 5))
 
-    await writeSentinelsForDay(user, dayKey)
+    assert.deepEqual(await feedDays(url), {[day2]: ITEM_LIMIT + 5})
+  })
 
-    assert.deepEqual(await user.get("feedItems").next(other).next(dayKey), {
-      _empty: true,
-    })
-    const items = await user.get("feedItems").next(url).next(dayKey)
-    assert.equal(items._empty, undefined)
-    assert.ok(items.four)
+  test("removes all of a removed feed's items", async () => {
+    const url = "https://removed.com/feed"
+    await store(url, day1, ["a"])
+    await store(url, day2, ["b"])
+
+    await removeFeedItems(user, url)
+
+    assert.deepEqual(await feedDays(url), {})
+    assert.equal((await dayItems(url, day2))?.b ?? null, null)
+    assert.equal((await saved(itemsFile))[url], undefined)
+  })
+
+  test("loads the counts again after a restart", async () => {
+    const url = "https://count.com/feed"
+    await startItems(itemsFile)
+    await store(url, day2, ["e"])
+
+    assert.deepEqual((await saved(itemsFile))[url], {[day1]: 3, [day2]: 2})
   })
 })

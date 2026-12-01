@@ -22,6 +22,7 @@ import DebugPanel from "./components/DebugPanel"
 import FormLayout from "./components/FormLayout"
 import Help from "./components/Help"
 import AppSettings from "./components/AppSettings"
+import {PlayerProvider} from "./components/PinnedPlayer.jsx"
 import {logEvent} from "./utils/debugEvents"
 import {readBookmarks, readFeeds, removeFeed} from "./utils/userData.js"
 
@@ -91,7 +92,12 @@ const App = () => {
   const [feeds, setFeeds] = useState({})
   const [bookmarkItems, setBookmarkItems] = useState({})
   const [backgroundIndex, setBackgroundIndex] = useState(0)
-  const [currentDayOffset, setCurrentDayOffset] = useState(0)
+  // The days each feed has items on, newest first, from feedDays on the host.
+  const [feedDays, setFeedDays] = useState({})
+  // The days of history loaded for each feed, and how many times history has
+  // been loaded for all the feeds.
+  const loadedDaysRef = useRef({})
+  const [historyRound, setHistoryRound] = useState(0)
   const [historyDayLoaded, setHistoryDayLoaded] = useState(0)
   const [pendingHistoryRequest, setPendingHistoryRequest] = useState(true)
   const [feedsLoaded, setFeedsLoaded] = useState(false)
@@ -176,6 +182,7 @@ const App = () => {
 
     const feedHandlers = new Map() // Track feed listener callbacks
     const itemHandlers = new Map() // Track item listener callbacks
+    const dayHandlers = new Map() // Track feed day listener callbacks
     const staggerTimeouts = [] // Track pending stagger timeouts for cleanup
 
     const setupFeedsListener = userFeeds => {
@@ -207,7 +214,7 @@ const App = () => {
       if (urlListChanged) {
         setHostFeedsProcessed(false)
         setBackgroundIndex(0)
-        setCurrentDayOffset(0)
+        setHistoryRound(0)
       }
 
       // Remove listeners for feeds that are no longer active
@@ -221,6 +228,12 @@ const App = () => {
         if (!userFeedUrls.includes(url)) {
           user.get([host, "feedItems"]).next(url).next(currentDay).off(handler)
           itemHandlers.delete(url)
+        }
+      }
+      for (const [url, handler] of dayHandlers.entries()) {
+        if (!userFeedUrls.includes(url)) {
+          user.get([host, "feedDays"]).next(url).off(handler)
+          dayHandlers.delete(url)
         }
       }
 
@@ -280,10 +293,20 @@ const App = () => {
           })
         }
 
+        // The days the feed has items on, which history is loaded from.
+        const dayHandler = days => {
+          const keys = Object.entries(days ?? {})
+            .filter(([, count]) => count)
+            .map(([day]) => Number(day))
+            .sort((a, b) => b - a)
+          setFeedDays(d => ({...d, [url]: keys}))
+        }
+
         // Register handlers in maps immediately to prevent duplicate setup,
         // but delay the actual .on() calls to stagger connection requests.
         feedHandlers.set(url, feedHandler)
         itemHandlers.set(url, itemHandler)
+        dayHandlers.set(url, dayHandler)
         const staggerDelay = (newFeedIndex + 1) * 100
         newFeedIndex++
         const timeoutId = setTimeout(() => {
@@ -295,6 +318,7 @@ const App = () => {
             .next(url)
             .next(currentDay)
             .on(itemHandler, true)
+          user.get([host, "feedDays"]).next(url).on(dayHandler, true)
         }, staggerDelay)
         staggerTimeouts.push(timeoutId)
       }
@@ -330,6 +354,10 @@ const App = () => {
 
       for (const [url, handler] of itemHandlers.entries()) {
         user.get([host, "feedItems"]).next(url).next(currentDay).off(handler)
+      }
+
+      for (const [url, handler] of dayHandlers.entries()) {
+        user.get([host, "feedDays"]).next(url).off(handler)
       }
     }
   }, [host, loggedIn, code, currentDay, dataKey])
@@ -391,58 +419,75 @@ const App = () => {
     }
   }, [host, loggedIn, code, dataKey])
 
-  // Processes days sequentially across all URLs with rate limiting.
-  // Only advances to the next day when requested via requestMoreHistory.
+  // History is done once every feed's days have been loaded. Today is loaded
+  // by the item listeners.
+  const historyDone = feedUrlsRef.current.every(url => {
+    const loaded = loadedDaysRef.current[url]
+    return feedDays[url]?.every(d => d === currentDay || loaded?.has(d))
+  })
+  // Set while a day is being fetched, so a change to feedDays doesn't start
+  // another for the same feed.
+  const fetchingRef = useRef(false)
+
+  // Loads history one feed at a time, fetching the newest day from each feed's
+  // days that hasn't been loaded yet. A round goes through every feed, and the
+  // next round only starts when requested via requestMoreHistory.
   useEffect(() => {
-    if (!hostFeedsProcessed || !feedsLoaded || currentDayOffset > 14) return
-    if (!pendingHistoryRequest) return
+    if (!hostFeedsProcessed || !feedsLoaded || !pendingHistoryRequest) return
+    if (historyDone || fetchingRef.current) return
 
-    const currentUrl = feedUrlsRef.current[backgroundIndex]
-    if (!currentUrl) return
+    const url = feedUrlsRef.current[backgroundIndex]
+    if (!url) return
 
-    // Calculate the day to fetch for current offset
-    const currentDay = getCurrentDay()
-    const dayToFetch = currentDay - currentDayOffset * 86400000
+    // Move to the next feed, or finish the round once they've all had a turn.
+    const next = () => {
+      if (backgroundIndex + 1 < feedUrlsRef.current.length) {
+        setBackgroundIndex(index => index + 1)
+        return
+      }
 
-    // Fetch the specific day's items for this URL
-    logEvent("BG_REQUEST", {
-      url: currentUrl,
-      day: new Date(dayToFetch).toDateString(),
-    })
+      setBackgroundIndex(0)
+      setHistoryRound(round => round + 1)
+      setHistoryDayLoaded(n => n + 1)
+      // Auto-load 3 rounds before requiring scrollback to trigger more
+      if (historyRound > 1) setPendingHistoryRequest(false)
+    }
+
+    const loaded = (loadedDaysRef.current[url] ??= new Set())
+    const dayToFetch = (feedDays[url] ?? []).find(
+      d => d !== currentDay && !loaded.has(d),
+    )
+    if (!dayToFetch) {
+      next()
+      return
+    }
+
+    loaded.add(dayToFetch)
+    fetchingRef.current = true
+    logEvent("BG_REQUEST", {url, day: new Date(dayToFetch).toDateString()})
     user
       .get([host, "feedItems"])
-      .next(currentUrl)
+      .next(url)
       .next(dayToFetch, dayItems => {
+        fetchingRef.current = false
         const items = deserializeDayItems(dayItems)
         logEvent("BG_RESPONSE", {
-          url: currentUrl,
+          url,
           day: new Date(dayToFetch).toDateString(),
           items: items ? Object.keys(items).length : null,
         })
-        if (items) {
-          setFeeds(f => withDayItems(f, currentUrl, dayToFetch, items))
-        }
-
-        // Move to next URL, or finish this day if all URLs processed
-        if (backgroundIndex + 1 < feedUrlsRef.current.length) {
-          setBackgroundIndex(index => index + 1)
-        } else {
-          // All URLs processed for this day — signal and wait for next request
-          setCurrentDayOffset(offset => offset + 1)
-          setBackgroundIndex(0)
-          setHistoryDayLoaded(n => n + 1)
-          // Auto-load 3 days before requiring scrollback to trigger more
-          if (currentDayOffset > 1) {
-            setPendingHistoryRequest(false)
-          }
-        }
+        if (items) setFeeds(f => withDayItems(f, url, dayToFetch, items))
+        next()
       })
   }, [
     hostFeedsProcessed,
     feedsLoaded,
     backgroundIndex,
-    currentDayOffset,
     pendingHistoryRequest,
+    historyRound,
+    historyDone,
+    feedDays,
+    currentDay,
     host,
   ])
 
@@ -571,150 +616,152 @@ const App = () => {
         <div
           style={debugMode ? {height: "60vh", overflowY: "auto"} : undefined}
         >
-          <Routes>
-            <Route
-              path="/signup"
-              element={
-                <FormLayout
-                  loggedIn={!!user.is}
-                  mode={mode}
-                  setMode={setMode}
-                  appBar={appBar}
-                >
-                  <Signup user={user} />
-                </FormLayout>
-              }
-            />
-            <Route
-              path="/register"
-              element={
-                <FormLayout
-                  loggedIn={!!user.is}
-                  mode={mode}
-                  setMode={setMode}
-                  appBar={appBar}
-                >
-                  <Register user={user} />
-                </FormLayout>
-              }
-            />
-            <Route
-              path="/login"
-              element={
-                <FormLayout
-                  loggedIn={!!user.is}
-                  mode={mode}
-                  setMode={setMode}
-                  appBar={appBar}
-                >
-                  <Login user={user} host={host} />
-                </FormLayout>
-              }
-            />
-            <Route
-              path="/validate-email"
-              element={
-                <FormLayout
-                  loggedIn={!!user.is}
-                  mode={mode}
-                  setMode={setMode}
-                  appBar={appBar}
-                >
-                  <ValidateEmail
-                    code={params.get("code")}
-                    validate={params.get("validate")}
-                  />
-                </FormLayout>
-              }
-            />
-            <Route
-              path="/reset-password"
-              element={
-                <FormLayout
-                  loggedIn={!!user.is}
-                  mode={mode}
-                  setMode={setMode}
-                  appBar={appBar}
-                >
-                  <ResetPassword loggedIn={!!user.is} />
-                </FormLayout>
-              }
-            />
-            <Route
-              path="/update-password"
-              element={
-                <FormLayout
-                  loggedIn={!!user.is}
-                  mode={mode}
-                  setMode={setMode}
-                  appBar={appBar}
-                >
-                  <UpdatePassword
-                    user={user}
+          <PlayerProvider user={user} host={host} dataKey={dataKey}>
+            <Routes>
+              <Route
+                path="/signup"
+                element={
+                  <FormLayout
                     loggedIn={!!user.is}
-                    current={params.get("username")}
-                    code={params.get("code")}
-                    reset={params.get("reset")}
-                  />
-                </FormLayout>
-              }
-            />
-            <Route
-              path="/settings"
-              element={
-                user.is ? (
-                  <AppSettings
-                    user={user}
-                    host={host}
-                    code={code}
+                    mode={mode}
+                    setMode={setMode}
+                    appBar={appBar}
+                  >
+                    <Signup user={user} />
+                  </FormLayout>
+                }
+              />
+              <Route
+                path="/register"
+                element={
+                  <FormLayout
+                    loggedIn={!!user.is}
+                    mode={mode}
+                    setMode={setMode}
+                    appBar={appBar}
+                  >
+                    <Register user={user} />
+                  </FormLayout>
+                }
+              />
+              <Route
+                path="/login"
+                element={
+                  <FormLayout
+                    loggedIn={!!user.is}
+                    mode={mode}
+                    setMode={setMode}
+                    appBar={appBar}
+                  >
+                    <Login user={user} host={host} />
+                  </FormLayout>
+                }
+              />
+              <Route
+                path="/validate-email"
+                element={
+                  <FormLayout
+                    loggedIn={!!user.is}
+                    mode={mode}
+                    setMode={setMode}
+                    appBar={appBar}
+                  >
+                    <ValidateEmail
+                      code={params.get("code")}
+                      validate={params.get("validate")}
+                    />
+                  </FormLayout>
+                }
+              />
+              <Route
+                path="/reset-password"
+                element={
+                  <FormLayout
+                    loggedIn={!!user.is}
+                    mode={mode}
+                    setMode={setMode}
+                    appBar={appBar}
+                  >
+                    <ResetPassword loggedIn={!!user.is} />
+                  </FormLayout>
+                }
+              />
+              <Route
+                path="/update-password"
+                element={
+                  <FormLayout
+                    loggedIn={!!user.is}
+                    mode={mode}
+                    setMode={setMode}
+                    appBar={appBar}
+                  >
+                    <UpdatePassword
+                      user={user}
+                      loggedIn={!!user.is}
+                      current={params.get("username")}
+                      code={params.get("code")}
+                      reset={params.get("reset")}
+                    />
+                  </FormLayout>
+                }
+              />
+              <Route
+                path="/settings"
+                element={
+                  user.is ? (
+                    <AppSettings
+                      user={user}
+                      host={host}
+                      code={code}
+                      mode={mode}
+                      setMode={setMode}
+                      appBar={appBar}
+                    />
+                  ) : (
+                    <Navigate to="/login" />
+                  )
+                }
+              />
+              <Route
+                path="/help"
+                element={
+                  <Help
+                    loggedIn={user.is}
                     mode={mode}
                     setMode={setMode}
                     appBar={appBar}
                   />
-                ) : (
-                  <Navigate to="/login" />
-                )
-              }
-            />
-            <Route
-              path="/help"
-              element={
-                <Help
-                  loggedIn={user.is}
-                  mode={mode}
-                  setMode={setMode}
-                  appBar={appBar}
-                />
-              }
-            />
-            <Route
-              path="/"
-              element={
-                user.is ? (
-                  <Display
-                    user={user}
-                    host={host}
-                    code={code}
-                    dataKey={dataKey}
-                    mode={mode}
-                    setMode={setMode}
-                    appBar={appBar}
-                    feeds={feeds}
-                    feedsLoaded={feedsLoaded}
-                    debugMode={debugMode}
-                    requestMoreHistory={requestMoreHistory}
-                    historyDayLoaded={historyDayLoaded}
-                    maxHistoryReached={currentDayOffset > 14}
-                    requestDay={requestDay}
-                    bookmarkItems={bookmarkItems}
-                  />
-                ) : (
-                  <Help />
-                )
-              }
-            />
-            <Route path="*" element={<Navigate to="/" />} />
-          </Routes>
+                }
+              />
+              <Route
+                path="/"
+                element={
+                  user.is ? (
+                    <Display
+                      user={user}
+                      host={host}
+                      code={code}
+                      dataKey={dataKey}
+                      mode={mode}
+                      setMode={setMode}
+                      appBar={appBar}
+                      feeds={feeds}
+                      feedsLoaded={feedsLoaded}
+                      debugMode={debugMode}
+                      requestMoreHistory={requestMoreHistory}
+                      historyDayLoaded={historyDayLoaded}
+                      maxHistoryReached={historyDone}
+                      requestDay={requestDay}
+                      bookmarkItems={bookmarkItems}
+                    />
+                  ) : (
+                    <Help />
+                  )
+                }
+              />
+              <Route path="*" element={<Navigate to="/" />} />
+            </Routes>
+          </PlayerProvider>
         </div>
       </BrowserRouter>
       {debugMode && (
@@ -726,7 +773,8 @@ const App = () => {
           feedsLoaded={feedsLoaded}
           hostFeedsProcessed={hostFeedsProcessed}
           backgroundIndex={backgroundIndex}
-          currentDayOffset={currentDayOffset}
+          historyRound={historyRound}
+          historyDone={historyDone}
         />
       )}
     </ThemeProvider>

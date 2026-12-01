@@ -1,20 +1,6 @@
-import {
-  nytFavicon,
-  bbcFavicon,
-  tcFavicon,
-  wiredFavicon,
-  cbsFavicon,
-} from "../images/favicons.js"
+import {bbcFavicon, tcFavicon, cbsFavicon} from "../images/favicons.js"
 
 export const defaultFeeds = [
-  {
-    key: "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml",
-    title: "NYT > Top Stories",
-    html_url: "https://www.nytimes.com",
-    language: "en-us",
-    image: nytFavicon,
-    defaultGroup: "News",
-  },
   {
     key: "https://feeds.bbci.co.uk/news/world/rss.xml",
     title: "BBC News",
@@ -29,14 +15,6 @@ export const defaultFeeds = [
     html_url: "https://techcrunch.com",
     language: "en-US",
     image: tcFavicon,
-    defaultGroup: "Tech",
-  },
-  {
-    key: "https://www.wired.com/feed",
-    title: "Wired",
-    html_url: "https://www.wired.com",
-    language: "en-US",
-    image: wiredFavicon,
     defaultGroup: "Tech",
   },
   {

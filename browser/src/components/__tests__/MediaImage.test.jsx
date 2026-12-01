@@ -10,12 +10,15 @@ function createMockUser(media, copies = {}) {
   const listeners = new Map()
   const chain = nodes => ({
     next: id => ({
+      // Awaiting the media gives its meta and chunks together.
+      then: resolve => resolve(nodes[id] ?? null),
       next: key => {
         if (key === "chunks") {
           // Awaiting the chain gives the chunks read.
           return {then: resolve => resolve(nodes[id]?.chunks ?? null)}
         }
         return {
+          then: resolve => resolve(nodes[id]?.meta ?? null),
           on: vi.fn(cb => {
             listeners.set(id, cb)
             cb(nodes[id]?.meta ?? null)
@@ -134,6 +137,39 @@ describe("MediaImage", () => {
     expect(URL.createObjectURL.mock.calls[0][0].size).toBe(4)
   })
 
+  it("shows a bookmark from the host while the host has the image", async () => {
+    const key = {epriv: "test-data-key"}
+    const copyId = await mediaCopyId(key, "j")
+    const meta = {mimeType: "image/webp", chunkCount: 1}
+    const copies = {
+      [copyId]: {
+        meta: await SEA.encrypt(meta, key),
+        chunks: {0: await SEA.encrypt(btoa("copy"), key)},
+      },
+    }
+    const host = {j: {meta, chunks: {0: {data: btoa("host image")}}}}
+    const user = createMockUser(host, copies)
+    // Copying would fail here, since the mock can't put, and log an error.
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {})
+    render(
+      <MediaImage
+        user={user}
+        host="host-pub"
+        id="j"
+        alt="host"
+        dataKey={key}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole("img")).toBeTruthy())
+    expect(URL.createObjectURL.mock.calls[0][0].size).toBe(10)
+    // The copy isn't listened to, and isn't made again since it exists.
+    expect(user.listeners.has(copyId)).toBe(false)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(errors).not.toHaveBeenCalled()
+    errors.mockRestore()
+  })
+
   it("shows a broken image when the host deleted it and there's no copy", async () => {
     const user = createMockUser({f: {meta: {mimeType: null}}})
     await act(async () => {
@@ -141,5 +177,64 @@ describe("MediaImage", () => {
     })
 
     expect(screen.getByTestId("BrokenImageIcon")).toBeTruthy()
+  })
+
+  it("sizes the placeholder from the feed's width and height", async () => {
+    const user = createMockUser({})
+    await act(async () => {
+      render(
+        <MediaImage
+          user={user}
+          host="host-pub"
+          id="g"
+          alt=""
+          width="1600"
+          height="900"
+        />,
+      )
+    })
+
+    // Scaled to fit within 800px, as the server stores it.
+    const skeleton = document.querySelector(".MuiSkeleton-root")
+    expect(getComputedStyle(skeleton).maxWidth).toBe("800px")
+    // jsdom leaves the spaces out.
+    expect(getComputedStyle(skeleton).aspectRatio).toBe("800/450")
+  })
+
+  it("sizes the placeholder from meta before the image has arrived", async () => {
+    // Only one of the two chunks has arrived.
+    const meta = {
+      mimeType: "image/webp",
+      chunkCount: 2,
+      width: 300,
+      height: 400,
+    }
+    const user = createMockUser({h: {meta, chunks: {0: {data: btoa("a")}}}})
+    await act(async () => {
+      render(<MediaImage user={user} host="host-pub" id="h" alt="" />)
+    })
+
+    const skeleton = document.querySelector(".MuiSkeleton-root")
+    expect(getComputedStyle(skeleton).maxWidth).toBe("300px")
+    expect(getComputedStyle(skeleton).aspectRatio).toBe("300/400")
+  })
+
+  it("loads stored media in one read and gives the image its size", async () => {
+    const meta = {
+      mimeType: "image/webp",
+      chunkCount: 1,
+      width: 640,
+      height: 480,
+    }
+    const user = createMockUser({i: {meta, chunks: {0: {data: btoa("x")}}}})
+    await act(async () => {
+      render(<MediaImage user={user} host="host-pub" id="i" alt="photo" />)
+    })
+
+    const img = screen.getByRole("img")
+    expect(img).toHaveAttribute("width", "640")
+    expect(img).toHaveAttribute("height", "480")
+    // Stored media doesn't need a listener.
+    expect(user.listeners.has("i")).toBe(false)
   })
 })

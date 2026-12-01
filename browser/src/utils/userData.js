@@ -175,6 +175,21 @@ export async function copyMedia(user, host, dataKey, id) {
   return true
 }
 
+// A reader's track of audio and video is where they're up to in each, which
+// is synced across their devices. It's keyed like bookmarks, by an id that
+// can't be matched to the media without the data key.
+export async function readTrack(user, dataKey, mediaId) {
+  const {epriv: id} = await SEA.work(dataKey.epriv, mediaId, 1)
+  const enc = await user.get("public").next("track").next(id)
+  return enc?.ct ? SEA.decrypt(enc, dataKey) : null
+}
+
+export async function saveTrack(user, dataKey, mediaId, track) {
+  const {epriv: id} = await SEA.work(dataKey.epriv, mediaId, 1)
+  const enc = await SEA.encrypt(track, dataKey)
+  await user.get("public").next("track").next(id).put(enc)
+}
+
 export async function removeMediaCopy(user, dataKey, id) {
   const copyId = await mediaCopyId(dataKey, id)
   await user.get("public").next("media").next(copyId).put(null)

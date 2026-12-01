@@ -8,18 +8,17 @@ import routerAdmin from "@mblaney/holster-router"
 import {groupsUpdated, setPaused, updatePausedFeeds} from "./feeds.js"
 import {
   TWO_WEEKS,
-  cleanupQueue,
   createContentHash,
   day,
+  feedCount,
   itemPath,
+  itemStored,
   mapCategory,
   mapEnclosure,
-  processingCleanup,
-  removeDays,
-  scheduleCleanup,
-  scheduleDailySentinelJob,
+  removeFeedItems,
+  startItems,
 } from "./items.js"
-import {queueMedia, rewriteImages, startMedia} from "./media.js"
+import {queueMedia, rewriteMedia, startMedia} from "./media.js"
 
 const holster = Holster({
   secure: true,
@@ -32,6 +31,7 @@ const user = holster.user()
 const dirname = path.dirname(fileURLToPath(import.meta.url))
 const HASH_CACHE_FILE = path.join(dirname, ".hash_cache.json")
 const MEDIA_FILE = path.join(dirname, ".media.json")
+const ITEMS_FILE = path.join(dirname, ".items.json")
 const USER_STORAGE_FILE = ".user_storage.json"
 const HOST_STORAGE_LIMIT = parseInt(process.env.HOST_STORAGE_LIMIT, 10) || 1024
 const addFeedUrl = process.env.ADD_FEED_URL
@@ -208,7 +208,7 @@ setInterval(async () => {
     `[MONITOR] Processing: processed=${processingStats.totalProcessed}, avg=${Math.round(processingStats.averageProcessingTime)}ms, delay=${processingStats.currentDelay}ms, pending=${pendingRequests.size}`,
   )
   console.log(
-    `[MONITOR] Caches: removeDays=${removeDays.size}, cleanup=${cleanupQueue.size}, processing=${processingCleanup.size}, contentHash=${contentHashCache.size}`,
+    `[MONITOR] Caches: feeds=${feedCount()}, contentHash=${contentHashCache.size}`,
   )
   console.log(`[MONITOR] Uptime: ${Math.round(uptime)}s`)
 
@@ -235,7 +235,7 @@ setInterval(async () => {
 
 // Load hash cache from disk to avoid reprocessing items on restart
 await loadHashCache()
-scheduleDailySentinelJob(user)
+await startItems(ITEMS_FILE)
 
 const app = express()
 // The app runs behind a reverse proxy, so this lets holster-router's signup
@@ -522,6 +522,9 @@ app.post("/private/remove-feed", async (req, res) => {
   }
   await user.get("feeds").next(req.body.url).put(data)
   res.end()
+  removeFeedItems(user, req.body.url).catch(err =>
+    console.log("Error removing feed items:", err),
+  )
 })
 
 app.post("/private/add-item", async (req, res) => {
@@ -552,13 +555,6 @@ app.post("/private/add-item", async (req, res) => {
   if (!user.is) {
     pendingRequests.delete(itemKey)
     res.status(500).send("Host error")
-    return
-  }
-
-  if (req.body.timestamp < now - TWO_WEEKS) {
-    // Ignore items that are older than 2 weeks.
-    pendingRequests.delete(itemKey)
-    res.end()
     return
   }
 
@@ -622,8 +618,8 @@ app.post("/private/add-item", async (req, res) => {
     timestamp: now,
   })
 
-  // Items are written straight away, and their images fill in once stored.
-  const sources = rewriteImages(data)
+  // Items are written straight away, and their media fills in once stored.
+  const sources = rewriteMedia(data)
   if (await processItem(data, dayKey, itemKey, res)) {
     queueMedia(user, itemPath(data.url, dayKey, data.guid), sources).catch(
       err => console.log("Error queuing media:", err),
@@ -683,24 +679,17 @@ async function processItem(data, dayKey, itemKey, res) {
   const startTime = Date.now()
 
   try {
-    // Use Promise.all for parallel operations with timing
-    const [saveErr] = await Promise.allSettled([
-      timeDbOperation(cb => {
-        user
-          .get("feedItems")
-          .next(data.url)
-          .next(dayKey)
-          .next(data.guid)
-          .put(JSON.stringify(data), cb)
-      }, `save-item-${data.url}`),
-      timeDbOperation(cb => {
-        const remove = {
-          guid: data.guid,
-          url: data.url,
-        }
-        user.get("remove").next(dayKey).put(remove, true, cb)
-      }, `track-cleanup-${dayKey}`),
-    ])
+    const saveError = await timeDbOperation(cb => {
+      user
+        .get("feedItems")
+        .next(data.url)
+        .next(dayKey)
+        .next(data.guid)
+        .put(JSON.stringify(data), cb)
+    }, `save-item-${data.url}`).then(
+      () => null,
+      err => err,
+    )
 
     const processingTime = Date.now() - startTime
     // Update processing statistics
@@ -726,18 +715,18 @@ async function processItem(data, dayKey, itemKey, res) {
       )
     }
 
-    if (saveErr.status === "rejected" || saveErr.value) {
-      console.log(
-        "Error saving item:",
-        saveErr.status === "rejected" ? saveErr.reason : saveErr.value,
-      )
+    if (saveError) {
+      console.log("Error saving item:", saveError)
       res.status(500).send("Error saving item")
       return false
     }
 
     res.end()
-    // Schedule cleanup for later to avoid blocking the response
-    setImmediate(() => scheduleCleanup(user, Date.now() - TWO_WEEKS))
+    // Counts the feed's items, removing its oldest days if it's over the
+    // limit, after responding.
+    itemStored(user, data.url, dayKey).catch(err =>
+      console.log("Error counting items:", err),
+    )
     return true
   } catch (error) {
     console.log("Error processing item:", error)

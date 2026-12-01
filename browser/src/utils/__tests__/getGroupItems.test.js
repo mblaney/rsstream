@@ -190,7 +190,7 @@ describe("getGroupItems", () => {
     expect(item).toHaveProperty("timestamp")
   })
 
-  it("should stop at 2-week boundary for older direction", () => {
+  it("includes items from days weeks apart, newest first", () => {
     const feeds = {
       feed1: {
         url: "feed1",
@@ -207,9 +207,7 @@ describe("getGroupItems", () => {
     }
     const result = getGroupItems(group, feeds, now, 10)
 
-    // Should not go beyond 2 weeks
-    result.forEach(item => {
-      expect(item.timestamp).toBeGreaterThan(now - 1209600000)
-    })
+    // Feeds keep a number of items rather than two weeks of them.
+    expect(result.map(item => item.key)).toEqual(["item1", "item2"])
   })
 })

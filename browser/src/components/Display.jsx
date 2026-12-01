@@ -16,6 +16,9 @@ import ItemList from "./ItemList"
 // The server pauses feeds for accounts that haven't read a group for this
 // long, matching INACTIVE_PERIOD in server/app.js.
 const INACTIVE_PERIOD = 2592000000
+// The history state for each of Display's views, such as an open group, so
+// going back to one of them from something above it stays on that view.
+const VIEW = {view: true}
 
 const Display = ({
   user,
@@ -47,6 +50,23 @@ const Display = ({
   })
   const [feedList, setFeedList] = useState(false)
   const [addFeed, setAddFeed] = useState(false)
+  // The app bar's text as it's typed, which searches the page that's shown.
+  // Enter searches items instead, on the pages that show them.
+  const [filter, setFilter] = useState("")
+  const page = currentGroup
+    ? "editGroup"
+    : feedList
+      ? addFeed
+        ? "addFeed"
+        : "newGroup"
+      : group
+        ? "group"
+        : "groupList"
+  const showsItems = page === "groupList" || page === "group"
+
+  useEffect(() => {
+    setFilter("")
+  }, [page])
   const [groupsLoaded, setGroupsLoaded] = useState(false)
   const statsRef = useRef(new Map())
   const feedsRef = useRef(feeds)
@@ -62,7 +82,7 @@ const Display = ({
     setAddFeed(false)
     setGroup(null)
     setMessage("")
-    window.history.pushState(null, "")
+    window.history.pushState(VIEW, "")
   }
 
   const editGroup = groupId => {
@@ -72,7 +92,7 @@ const Display = ({
     setAddFeed(false)
     setGroup(null)
     setMessage("")
-    window.history.pushState(null, "")
+    window.history.pushState(VIEW, "")
   }
 
   const createFeed = () => {
@@ -82,13 +102,13 @@ const Display = ({
     setAddFeed(true)
     setGroup(null)
     setMessage("")
-    window.history.pushState(null, "")
+    window.history.pushState(VIEW, "")
   }
 
   const showGroup = g => {
     setGroup(g)
     setSearchQuery("")
-    window.history.pushState(null, "")
+    window.history.pushState(VIEW, "")
   }
 
   const showGroupList = useCallback(
@@ -121,21 +141,29 @@ const Display = ({
   )
 
   useEffect(() => {
+    // Keeps the entry's state, which says whether it's one of Display's views.
+    const state = window.history.state
     if (searchQuery) {
       window.history.replaceState(
-        null,
+        state,
         "",
         `/?search=${encodeURIComponent(searchQuery)}`,
       )
     } else {
-      window.history.replaceState(null, "", window.location.pathname)
+      window.history.replaceState(state, "", window.location.pathname)
     }
   }, [searchQuery])
 
   // The above functions are all display modes of this component and avoid
   // rendering so that the item list doesn't need re-mapping which is slow.
+  // Going back to one of their entries, such as from the image viewer, stays
+  // where it is.
   useEffect(() => {
-    const handler = () => showGroupList(false)
+    const handler = event => {
+      if (event.state?.view) return
+
+      showGroupList(false)
+    }
     window.addEventListener("popstate", handler)
     return () => window.removeEventListener("popstate", handler)
   }, [showGroupList])
@@ -392,6 +420,8 @@ const Display = ({
       {user.is && (
         <SearchAppBar
           {...appBar}
+          // Each page starts with an empty search.
+          key={page}
           onHomeClick={() => showGroupList(false)}
           title={
             group
@@ -401,8 +431,11 @@ const Display = ({
                 : ""
           }
           onTitleClick={() => group && editGroup(group.key)}
-          onSearch={setSearchQuery}
+          onSearch={showsItems ? setSearchQuery : () => {}}
+          onSearchChange={setFilter}
           searchQuery={searchQuery}
+          searchPlaceholder={showsItems ? "Search…" : "Search feeds…"}
+          showSearch={page !== "addFeed"}
           mode={mode}
           setMode={setMode}
           menuItems={[
@@ -429,6 +462,7 @@ const Display = ({
           groupsLoaded={groupsLoaded}
           setGroup={showGroup}
           hasBookmarks={Object.keys(bookmarkItems || {}).length > 0}
+          highlight={filter}
         />
       )}
       {currentGroup && (
@@ -440,6 +474,7 @@ const Display = ({
           currentGroup={currentGroup}
           showGroupList={showGroupList}
           appFeeds={feeds}
+          filter={filter}
         />
       )}
       {feedList && !addFeed && (
@@ -450,6 +485,7 @@ const Display = ({
           groups={groups}
           showGroupList={showGroupList}
           appFeeds={feeds}
+          filter={filter}
         />
       )}
       {feedList && addFeed && (
@@ -478,6 +514,7 @@ const Display = ({
           bookmarkItems={bookmarkItems}
           bookmarkGroup={groups.all.find(g => g.bookmarks) || null}
           searchQuery={searchQuery}
+          filter={filter}
         />
       )}
     </>

@@ -12,10 +12,20 @@ import Typography from "@mui/material/Typography"
 import {init, reducer} from "../utils/reducer.js"
 import {defaultFeeds, defaultGroups} from "../utils/defaultFeeds.js"
 import Feed from "./Feed"
+import {feedMatches} from "../utils/highlight.jsx"
 import {groupData, saveFeed} from "../utils/userData.js"
 
 // TODO: Display a filtered list using the search bar.
-const FeedList = ({user, code, dataKey, groups, showGroupList, appFeeds}) => {
+// filter is text from the app bar's search, which limits the feeds shown.
+const FeedList = ({
+  user,
+  code,
+  dataKey,
+  groups,
+  showGroupList,
+  appFeeds,
+  filter,
+}) => {
   const [groupName, setGroupName] = useState("")
   const [showCount, setShowCount] = useState(true)
   const [selected, setSelected] = useState([])
@@ -205,7 +215,8 @@ const FeedList = ({user, code, dataKey, groups, showGroupList, appFeeds}) => {
               feeds.all.map(
                 f =>
                   f.title &&
-                  !f.defaultGroup && (
+                  !f.defaultGroup &&
+                  feedMatches(f, filter) && (
                     <Feed
                       key={f.key}
                       user={user}
@@ -215,6 +226,7 @@ const FeedList = ({user, code, dataKey, groups, showGroupList, appFeeds}) => {
                       feed={f}
                       selected={selected.includes(f.key)}
                       selectFeed={selectFeed}
+                      highlight={filter}
                     />
                   ),
               )}
@@ -232,8 +244,12 @@ const FeedList = ({user, code, dataKey, groups, showGroupList, appFeeds}) => {
           defaultGroups.map(
             defaultGroup =>
               feeds &&
-              feeds.all.filter(f => f.title && f.defaultGroup === defaultGroup)
-                .length > 0 && (
+              feeds.all.filter(
+                f =>
+                  f.title &&
+                  f.defaultGroup === defaultGroup &&
+                  feedMatches(f, filter),
+              ).length > 0 && (
                 <Grid item xs={12} key={defaultGroup}>
                   <Typography variant="h6">{defaultGroup}</Typography>
                   <List>
@@ -241,7 +257,8 @@ const FeedList = ({user, code, dataKey, groups, showGroupList, appFeeds}) => {
                       feeds.all.map(
                         f =>
                           f.title &&
-                          f.defaultGroup === defaultGroup && (
+                          f.defaultGroup === defaultGroup &&
+                          feedMatches(f, filter) && (
                             <Feed
                               key={f.key}
                               user={user}
@@ -251,6 +268,7 @@ const FeedList = ({user, code, dataKey, groups, showGroupList, appFeeds}) => {
                               feed={f}
                               selected={selected.includes(f.key)}
                               selectFeed={selectFeed}
+                              highlight={filter}
                             />
                           ),
                       )}

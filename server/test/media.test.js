@@ -1,14 +1,14 @@
 import assert from "node:assert/strict"
+import crypto from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import {describe, mock, test} from "node:test"
 import sharp from "sharp"
-import {itemPath, processCleanupForDay} from "../items.js"
 import {
   mediaId,
   queueMedia,
   releaseMedia,
-  rewriteImages,
+  rewriteMedia,
   startMedia,
 } from "../media.js"
 import {startHolster, startServer} from "./helpers.js"
@@ -30,14 +30,17 @@ async function waitFor(check, timeout = 10000) {
   throw new Error("timed out")
 }
 
-describe("rewriteImages", () => {
+const image = src => ({src, type: "image"})
+const audioVideo = src => ({src, type: "audioVideo"})
+
+describe("rewriteMedia", () => {
   test("points content images at media ids", () => {
     const data = {
       content:
         '<p><img src="https://e.com/a.jpg?x=1&amp;y=2" srcset="https://e.com/a2.jpg 2x" alt="a">' +
         "<img alt='b' src='http://e.com/b.png'/></p>",
     }
-    const sources = rewriteImages(data)
+    const sources = rewriteMedia(data)
 
     const a = mediaId("https://e.com/a.jpg?x=1&y=2")
     const b = mediaId("http://e.com/b.png")
@@ -48,8 +51,8 @@ describe("rewriteImages", () => {
     assert.deepEqual(
       [...sources],
       [
-        [a, "https://e.com/a.jpg?x=1&y=2"],
-        [b, "http://e.com/b.png"],
+        [a, image("https://e.com/a.jpg?x=1&y=2")],
+        [b, image("http://e.com/b.png")],
       ],
     )
   })
@@ -58,37 +61,96 @@ describe("rewriteImages", () => {
     const content =
       '<img src="data:image/png;base64,AA"><img data-src="https://e.com/c.jpg"><img alt="none">'
     const data = {content}
-    assert.equal(rewriteImages(data).size, 0)
+    assert.equal(rewriteMedia(data).size, 0)
     assert.equal(data.content, content)
   })
 
-  test("keys enclosure photos by media id", () => {
+  test("uses a picture's img rather than its sources", () => {
+    const data = {
+      content:
+        '<picture><source srcset="https://e.com/p.avif" type="image/avif">' +
+        '<SOURCE srcset="https://e.com/p.webp"><img src="https://e.com/p.jpg"></picture>',
+    }
+    const sources = rewriteMedia(data)
+
+    const p = mediaId("https://e.com/p.jpg")
+    assert.equal(data.content, `<picture><img data-media-id="${p}"></picture>`)
+    assert.deepEqual([...sources], [[p, image("https://e.com/p.jpg")]])
+  })
+
+  test("points audio, video, their sources and posters at media ids", () => {
+    const data = {
+      content:
+        '<audio controls src="https://e.com/a.mp3"></audio>' +
+        '<video poster="https://e.com/v.jpg"><source src="https://e.com/v.mp4" type="video/mp4"></video>' +
+        '<source src="https://e.com/stray.mp4">',
+    }
+    const sources = rewriteMedia(data)
+
+    const a = mediaId("https://e.com/a.mp3")
+    const v = mediaId("https://e.com/v.mp4")
+    const poster = mediaId("https://e.com/v.jpg")
+    assert.equal(
+      data.content,
+      `<audio controls data-media-id="${a}"></audio>` +
+        `<video data-poster-id="${poster}"><source data-media-id="${v}" type="video/mp4"></video>` +
+        // A source outside audio or video isn't media.
+        '<source src="https://e.com/stray.mp4">',
+    )
+    assert.deepEqual(Object.fromEntries(sources), {
+      [a]: audioVideo("https://e.com/a.mp3"),
+      [poster]: image("https://e.com/v.jpg"),
+      [v]: audioVideo("https://e.com/v.mp4"),
+    })
+  })
+
+  test("keys enclosures by media id", () => {
     const data = {
       content: '<img src="https://e.com/p.jpg">',
       enclosure: {
         photo: {"https://e.com/p.jpg": "photo", "ftp://e.com/q.jpg": ""},
         audio: {"https://e.com/a.mp3": true},
+        video: {"https://e.com/v.mp4": true},
       },
     }
-    const sources = rewriteImages(data)
+    const sources = rewriteMedia(data)
 
     const p = mediaId("https://e.com/p.jpg")
+    const a = mediaId("https://e.com/a.mp3")
+    const v = mediaId("https://e.com/v.mp4")
     assert.deepEqual(data.enclosure, {
       photo: {[p]: "photo"},
-      audio: {"https://e.com/a.mp3": true},
+      audio: {[a]: true},
+      video: {[v]: true},
     })
     // The same image in the content and an enclosure is fetched once.
-    assert.deepEqual([...sources], [[p, "https://e.com/p.jpg"]])
+    assert.deepEqual(Object.fromEntries(sources), {
+      [p]: image("https://e.com/p.jpg"),
+      [a]: audioVideo("https://e.com/a.mp3"),
+      [v]: audioVideo("https://e.com/v.mp4"),
+    })
   })
 })
 
 describe("media queue", async () => {
   const {user, dir} = await startHolster("host")
   const hits = {}
+  const order = []
   let failures = 1
+  // Enough for three chunks.
+  const mp3 = crypto.randomBytes(400 * 1024)
   const base = await startServer((req, res) => {
     hits[req.url] = (hits[req.url] ?? 0) + 1
+    order.push(req.url)
     if (req.url.startsWith("/ok")) return res.end(png)
+    if (req.url.startsWith("/audio")) {
+      res.writeHead(200, {"Content-Type": "audio/mpeg; charset=binary"})
+      return res.end(mp3)
+    }
+    if (req.url === "/huge.mp4") {
+      res.writeHead(200, {"Content-Length": 400 * 1024 * 1024})
+      return res.end()
+    }
     if (req.url === "/missing.jpg") return res.writeHead(404).end()
     if (req.url === "/retry.jpg") {
       if (failures-- > 0) {
@@ -107,11 +169,12 @@ describe("media queue", async () => {
   const savedAsStored = id =>
     waitFor(async () => {
       const data = await saved()
-      return data.stored[id] && !data.queue[id]
+      return data.stored[id] && !data.queue[id] && !data.audioVideo[id]
     })
   // Queues the images an item uses, and returns their ids.
   const queue = async (item, ...srcs) => {
-    await queueMedia(user, item, new Map(srcs.map(s => [mediaId(s), s])))
+    const sources = new Map(srcs.map(s => [mediaId(s), image(s)]))
+    await queueMedia(user, item, sources)
     return srcs.map(mediaId)
   }
   // Checks that media was deleted from holster and the file.
@@ -130,6 +193,8 @@ describe("media queue", async () => {
 
     const stored = await waitFor(() => meta(id))
     assert.equal(stored.mimeType, "image/webp")
+    assert.equal(stored.width, 800)
+    assert.equal(stored.height, 600)
     const chunks = await user.get("media").next(id).next("chunks")
     const data = Buffer.from(
       Object.keys(chunks)
@@ -166,6 +231,50 @@ describe("media queue", async () => {
       await savedAsStored(id)
       assert.equal(hits[`/${name}`], 1)
     }
+  })
+
+  test("stores audio as it was downloaded, one chunk at a time", async () => {
+    const src = `${base}/audio.mp3`
+    const id = mediaId(src)
+    await queueMedia(user, "item-audio", new Map([[id, audioVideo(src)]]))
+
+    const stored = await waitFor(() => meta(id))
+    assert.equal(stored.mimeType, "audio/mpeg")
+    assert.equal(stored.size, mp3.length)
+    assert.equal(stored.chunkCount, 3)
+    const chunks = await user.get("media").next(id).next("chunks")
+    const data = Buffer.concat(
+      Object.keys(chunks)
+        .sort((a, b) => a - b)
+        .map(idx => Buffer.from(chunks[idx].data, "base64")),
+    )
+    assert.ok(data.equals(mp3))
+    await savedAsStored(id)
+    // The download isn't kept once it's stored.
+    assert.deepEqual(await fs.readdir(path.join(dir, ".media-downloads")), [])
+  })
+
+  test("fails media over the size limit without downloading it", async () => {
+    const src = `${base}/huge.mp4`
+    const id = mediaId(src)
+    await queueMedia(user, "item-huge", new Map([[id, audioVideo(src)]]))
+
+    assert.deepEqual(await waitFor(() => meta(id)), {failed: true})
+    assert.equal(hits["/huge.mp4"], 1)
+  })
+
+  test("stores images before audio and video", async () => {
+    const audio = `${base}/audio-later.mp3`
+    const photo = `${base}/ok-first.png`
+    order.length = 0
+    const sources = new Map([
+      [mediaId(audio), audioVideo(audio)],
+      [mediaId(photo), image(photo)],
+    ])
+    await queueMedia(user, "item-order", sources)
+
+    await savedAsStored(mediaId(audio))
+    assert.deepEqual(order, ["/ok-first.png", "/audio-later.mp3"])
   })
 
   test("saves every change from a burst of items", async () => {
@@ -221,17 +330,6 @@ describe("media queue", async () => {
     assert.ok(await deleted(droppedId))
     assert.equal(await deleted(keptId), false)
     assert.deepEqual((await saved()).items["item-updated"], [keptId])
-  })
-
-  test("releases media when the day cleanup removes its item", async () => {
-    const url = "https://e.com/feed"
-    const dayKey = Date.UTC(2026, 0, 1)
-    await user.get("remove").next(dayKey).put({guid: "g", url}, true)
-    const [id] = await queue(itemPath(url, dayKey, "g"), `${base}/ok-day.png`)
-    await savedAsStored(id)
-
-    await processCleanupForDay(user, dayKey)
-    assert.ok(await deleted(id))
   })
 
   test("carries on with the saved queue", async () => {

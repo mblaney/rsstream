@@ -8,7 +8,7 @@
     "bench": "node run.js"
   },
   "dependencies": {
-    "@mblaney/holster": "^3.1.0",
+    "@mblaney/holster": "^3.1.1",
     "sharp": "^0.34.5"
   },
   "prettier": {

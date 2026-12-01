@@ -10,6 +10,7 @@ import CheckIcon from "@mui/icons-material/Check"
 import DeleteIcon from "@mui/icons-material/Delete"
 import PersonIcon from "@mui/icons-material/Person"
 import {urlAvatar} from "../utils/avatar.js"
+import {buildHighlighter, highlightText} from "../utils/highlight.jsx"
 import {groupData, removeFeed} from "../utils/userData.js"
 
 const Feed = ({
@@ -21,6 +22,7 @@ const Feed = ({
   feed,
   selected,
   selectFeed,
+  highlight,
 }) => {
   const deleteFeed = async feed => {
     if (!feed || !feed.key || !dataKey) return
@@ -127,7 +129,10 @@ const Feed = ({
           )}
         </ListItemAvatar>
         <ListItemText
-          primary={feed.title && parse(feed.title)}
+          primary={
+            feed.title &&
+            parse(feed.title, {replace: buildHighlighter(highlight)})
+          }
           secondary={
             <Link
               href={feed.html_url !== "" ? feed.html_url : feed.key}
@@ -135,7 +140,10 @@ const Feed = ({
               rel="noreferrer"
               onClick={e => e.stopPropagation()}
             >
-              {feed.html_url !== "" ? feed.html_url : feed.key}
+              {highlightText(
+                feed.html_url !== "" ? feed.html_url : feed.key,
+                highlight,
+              )}
             </Link>
           }
         />

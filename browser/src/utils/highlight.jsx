@@ -16,6 +16,16 @@ function splitHighlight(text, query) {
   return parts
 }
 
+// Whether a feed's title or address includes query.
+export function feedMatches(feed, query) {
+  if (!query) return true
+
+  const q = query.toLowerCase()
+  return [feed.title, feed.html_url, feed.key].some(text =>
+    text?.toLowerCase().includes(q),
+  )
+}
+
 // For plain text strings — returns original string if no match
 export function highlightText(text, query) {
   if (!query || !text) return text

@@ -33,3 +33,15 @@ Holster frees memory as the heap nears Node's limit, so pass
 
 `write` and `rebound` wait a minute before they start, for holster to load the
 host's storage limit. Results are saved as JSON in `results/`.
+
+`av-memory.js` stores one large audio or video file through the server's
+media queue, served locally, and reports how long it took and peak memory.
+Run it with production's single core and heap limit, giving the size in MB,
+300 by default:
+
+```
+taskset -c 0 node --max-old-space-size=600 av-memory.js 300
+```
+
+It needs holster 3.1.1 or later, which checks memory every second. With
+3.1.0's 30 second check a 300MB file runs out of heap.

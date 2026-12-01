@@ -337,4 +337,45 @@ describe("Item Component", () => {
     const video = container.querySelector("video")
     expect(video).toBeTruthy()
   })
+
+  it("highlights the app bar's text as it's typed", () => {
+    const item = {
+      key: "item-1",
+      title: "Test Article",
+      content: "<p>A report on the climate.</p>",
+      timestamp: Date.now(),
+      feedUrl: "https://example.com/feed",
+      feedTitle: "Test Feed",
+      url: "https://example.com/article",
+    }
+
+    const {container} = render(
+      <Item item={item} itemRefs={mockItemRefs} newFrom={0} filter="climate" />,
+    )
+
+    expect(container.querySelector("mark").textContent).toBe("climate")
+  })
+
+  it("shows a player for audio and video the host stores", () => {
+    const item = {
+      key: "item-1",
+      title: "Test Article",
+      content:
+        '<video data-poster-id="poster"><source data-media-id="clip"></video>',
+      timestamp: Date.now(),
+      feedUrl: "https://example.com/feed",
+      enclosure: {audio: ["episode-id"]},
+      url: "https://example.com/article",
+    }
+
+    const {container} = render(
+      <Item item={item} itemRefs={mockItemRefs} newFrom={0} />,
+    )
+
+    // Nothing is loaded until play is pressed.
+    expect(screen.getByRole("button", {name: "Play audio"})).toBeTruthy()
+    expect(screen.getByRole("button", {name: "Play video"})).toBeTruthy()
+    expect(container.querySelector("audio")).toBeNull()
+    expect(container.querySelector("video")).toBeNull()
+  })
 })

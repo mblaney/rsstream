@@ -1,18 +1,19 @@
 import crypto from "crypto"
+import {jsonFile, readJsonFile} from "./jsonFile.js"
 import {releaseMedia} from "./media.js"
 
-// Items older than this are ignored and removed, and their content hashes
-// are kept for the same time.
+// Content hashes are kept for this long.
 export const TWO_WEEKS = 1209600000
+// Each feed keeps at least this many items, removing whole days, oldest first.
+export const ITEM_LIMIT = 100
 
-// removeDays is a set of days where old data has already been removed so that
-// holster doesn't need to be checked every time an item is added.
-export const removeDays = new Set()
-
-// Cleanup queue to batch cleanup operations
-export const cleanupQueue = new Set()
-export const processingCleanup = new Set() // Track days currently being processed
-let cleanupTimer = null
+// Maps each feed to how many items it has on each day. They're published as
+// feedDays/<url> so the browser knows which days have items, and saved to
+// file, set in startItems.
+const counts = new Map()
+let save = () => Promise.resolve()
+// A promise for the work being done on each feed, so it's done in order.
+const working = new Map()
 
 export function mapEnclosure(e) {
   if (!e) return null
@@ -84,123 +85,104 @@ export function itemPath(url, dayKey, guid) {
   return `${url} ${dayKey} ${guid}`
 }
 
-// Optimized cleanup scheduler to batch operations and limit memory growth
-export function scheduleCleanup(user, twoWeeksAgo) {
-  const removeKey = day(twoWeeksAgo)
-
-  // Skip if already processed or queued
-  if (removeDays.has(removeKey) || cleanupQueue.has(removeKey)) {
-    return
-  }
-
-  cleanupQueue.add(removeKey)
-
-  // Debounce cleanup operations to batch them
-  if (cleanupTimer) {
-    clearTimeout(cleanupTimer)
-  }
-
-  cleanupTimer = setTimeout(async () => {
-    const keysToProcess = Array.from(cleanupQueue)
-    cleanupQueue.clear()
-
-    console.log(`Processing cleanup for ${keysToProcess.length} day(s)`)
-
-    for (const key of keysToProcess) {
-      if (removeDays.has(key) || processingCleanup.has(key)) continue
-
-      processingCleanup.add(key) // Mark as currently processing
-      try {
-        await processCleanupForDay(user, key)
-        removeDays.add(key)
-      } catch (error) {
-        console.error(`Cleanup failed for day ${key}:`, error)
-        // Try the same day again shortly.
-        setTimeout(() => scheduleCleanup(user, key), 5000)
-      } finally {
-        processingCleanup.delete(key) // Remove from processing set
-      }
-    }
-
-    // Limit removeDays memory growth - keep only last 30 days of tracking
-    if (removeDays.size > 30) {
-      const sortedDays = Array.from(removeDays).sort()
-      const oldestDays = sortedDays.slice(0, sortedDays.length - 30)
-      oldestDays.forEach(d => removeDays.delete(d))
-    }
-  }, 1000) // 1 second debounce
-}
-
-export async function processCleanupForDay(user, removeKey) {
-  const remove = await user.get("remove").next(removeKey)
-  if (!remove) return
-
-  const items = Object.values(remove).filter(item => item)
-  console.log(`Cleaning up ${items.length} items for day ${removeKey}`)
-
-  // Process cleanup in batches to avoid overwhelming the system
-  const BATCH_SIZE = 50
-  for (let i = 0; i < items.length; i += BATCH_SIZE) {
-    const batch = items.slice(i, i + BATCH_SIZE)
-
-    await Promise.allSettled(
-      batch.map(item =>
-        user
-          .get("feedItems")
-          .next(item.url)
-          .next(removeKey)
-          .next(item.guid)
-          .put(null),
-      ),
+// Loads how many items each feed has on each day.
+export async function startItems(file) {
+  save = jsonFile(file, saved)
+  const data = await readJsonFile(file)
+  for (const [url, days] of Object.entries(data ?? {})) {
+    counts.set(
+      url,
+      new Map(Object.entries(days).map(([d, count]) => [Number(d), count])),
     )
-
-    for (const item of batch) {
-      await releaseMedia(user, itemPath(item.url, removeKey, item.guid))
-    }
-
-    // Small delay between batches to prevent overwhelming the system
-    if (i + BATCH_SIZE < items.length) {
-      await new Promise(r => setTimeout(r, 10))
-    }
   }
-
-  // Remove the cleanup tracking data (only if it existed)
-  try {
-    await user.get("remove").next(removeKey).put(null)
-  } catch (err) {
-    if (err.message !== `error ${removeKey} not found`) {
-      console.log(`Error removing cleanup key ${removeKey}:`, err)
-    }
-  }
+  console.log(`[ITEMS] ${counts.size} feeds`)
 }
 
-// Write a sentinel value for each feed that has no items on a given day.
-// Clients receiving the sentinel can return immediately from local store on
-// future requests for that day, avoiding a network round-trip for empty days.
-// If real items later arrive for the day, they are stored alongside the
-// sentinel via HAM and clients will see them on their next session.
-export async function writeSentinelsForDay(user, dayKey) {
-  const feedsNode = await user.get("feeds")
-  if (!feedsNode) return
-  const feedUrls = Object.keys(feedsNode).filter(k => k !== "_")
-  for (const url of feedUrls) {
-    const existing = await user.get("feedItems").next(url).next(dayKey)
-    if (!existing) {
-      await user.get("feedItems").next(url).next(dayKey).put({_empty: true})
-    }
-  }
+function saved() {
+  const data = {}
+  for (const [url, days] of counts) data[url] = Object.fromEntries(days)
+  return data
 }
 
-// Runs at midnight UTC each day for the day that just completed, naturally
-// covering the 14-day history window over time. The next run is scheduled
-// first so an error doesn't stop the job.
-export function scheduleDailySentinelJob(user) {
-  const now = Date.now()
-  const nextMidnight = day(now) + 86400000
-  setTimeout(() => {
-    scheduleDailySentinelJob(user)
-    writeSentinelsForDay(user, day(Date.now()) - 86400000).catch(err =>
-      console.log("Error writing sentinels:", err),
-    )
-  }, nextMidnight - now)
+export function feedCount() {
+  return counts.size
+}
+
+// Runs task after any work already being done on url.
+function inOrder(url, task) {
+  const next = (working.get(url) ?? Promise.resolve())
+    .catch(() => {})
+    .then(task)
+  const done = () => {
+    if (working.get(url) === next) working.delete(url)
+  }
+  next.then(done, done)
+  working.set(url, next)
+  return next
+}
+
+// Returns the item guids stored on a feed's day.
+async function dayGuids(user, url, dayKey) {
+  const items = await user.get("feedItems").next(url).next(dayKey)
+  return Object.entries(items ?? {})
+    .filter(([guid, value]) => value && guid !== "_empty")
+    .map(([guid]) => guid)
+}
+
+// Removes a feed's items on a day, releasing their media.
+async function removeDay(user, url, dayKey) {
+  for (const guid of await dayGuids(user, url, dayKey)) {
+    await releaseMedia(user, itemPath(url, dayKey, guid))
+  }
+  await user.get("feedItems").next(url).next(dayKey).put(null)
+  await user
+    .get("feedDays")
+    .next(url)
+    .put({[dayKey]: null})
+  counts.get(url)?.delete(dayKey)
+}
+
+// Records how many items a feed has on a day, and publishes it in feedDays.
+// Call saveItems once the counts have been updated.
+export async function countDay(user, url, dayKey) {
+  const count = (await dayGuids(user, url, dayKey)).length
+  if (!counts.has(url)) counts.set(url, new Map())
+  if (count > 0) counts.get(url).set(dayKey, count)
+  else counts.get(url).delete(dayKey)
+  await user
+    .get("feedDays")
+    .next(url)
+    .put({[dayKey]: count || null})
+}
+
+export function saveItems() {
+  return save()
+}
+
+// Records an item that's been stored for a feed, and removes the feed's
+// oldest days when it's over the limit. The newest days are kept until they
+// have at least ITEM_LIMIT items between them.
+export function itemStored(user, url, dayKey) {
+  return inOrder(url, async () => {
+    await countDay(user, url, dayKey)
+
+    const newest = [...counts.get(url)].sort(([a], [b]) => b - a)
+    let kept = 0
+    for (const [oldDay, oldCount] of newest) {
+      if (kept < ITEM_LIMIT) kept += oldCount
+      else await removeDay(user, url, oldDay)
+    }
+    await save()
+  })
+}
+
+// Removes all of a feed's items, for a feed that's been removed.
+export function removeFeedItems(user, url) {
+  return inOrder(url, async () => {
+    for (const dayKey of [...(counts.get(url)?.keys() ?? [])]) {
+      await removeDay(user, url, dayKey)
+    }
+    counts.delete(url)
+    await save()
+  })
 }

@@ -12,8 +12,10 @@ import Typography from "@mui/material/Typography"
 import {init, reducer} from "../utils/reducer.js"
 import {defaultFeeds} from "../utils/defaultFeeds.js"
 import Feed from "./Feed"
+import {feedMatches} from "../utils/highlight.jsx"
 import {groupData, saveFeed} from "../utils/userData.js"
 
+// filter is text from the app bar's search, which limits the feeds shown.
 const EditGroup = ({
   user,
   code,
@@ -22,6 +24,7 @@ const EditGroup = ({
   currentGroup,
   showGroupList,
   appFeeds,
+  filter,
 }) => {
   const [group, setGroup] = useState(() =>
     groups.all.find(g => g.key === currentGroup),
@@ -216,7 +219,8 @@ const EditGroup = ({
                   feeds.all.map(
                     f =>
                       f.title &&
-                      (group.feeds || []).includes(f.key) && (
+                      (group.feeds || []).includes(f.key) &&
+                      feedMatches(f, filter) && (
                         <Feed
                           key={f.key}
                           user={user}
@@ -227,6 +231,7 @@ const EditGroup = ({
                           feed={f}
                           selected={false}
                           selectFeed={() => {}}
+                          highlight={filter}
                         />
                       ),
                   )}
@@ -245,7 +250,8 @@ const EditGroup = ({
                   feeds.all.map(
                     f =>
                       f.title &&
-                      !(group.feeds || []).includes(f.key) && (
+                      !(group.feeds || []).includes(f.key) &&
+                      feedMatches(f, filter) && (
                         <Feed
                           key={f.key}
                           user={user}
@@ -256,6 +262,7 @@ const EditGroup = ({
                           feed={f}
                           selected={selected.includes(f.key)}
                           selectFeed={selectFeed}
+                          highlight={filter}
                         />
                       ),
                   )}

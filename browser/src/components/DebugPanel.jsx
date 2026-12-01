@@ -88,7 +88,7 @@ function ListenersTab({accountsReady, feedsLoaded, hostFeedsProcessed}) {
   )
 }
 
-function DataTab({feeds, backgroundIndex, currentDayOffset}) {
+function DataTab({feeds, backgroundIndex, historyRound, historyDone}) {
   const feedEntries = Object.entries(feeds)
   const totalFeeds = feedEntries.length
   return (
@@ -98,9 +98,9 @@ function DataTab({feeds, backgroundIndex, currentDayOffset}) {
       </div>
       <div style={s.row}>
         <span style={s.label}>Background loading:</span>{" "}
-        {currentDayOffset > 14
+        {historyDone
           ? "complete"
-          : `feed ${Math.min(backgroundIndex + 1, totalFeeds || 0)}/${totalFeeds || 0}, day offset ${currentDayOffset}/14`}
+          : `feed ${Math.min(backgroundIndex + 1, totalFeeds || 0)}/${totalFeeds || 0}, round ${historyRound + 1}`}
       </div>
       <div style={{marginTop: 8}}>
         {feedEntries.map(([url, feed]) => (
@@ -224,7 +224,8 @@ export default function DebugPanel({
   feedsLoaded,
   hostFeedsProcessed,
   backgroundIndex,
-  currentDayOffset,
+  historyRound,
+  historyDone,
 }) {
   const [activeTab, setActiveTab] = useState("Connection")
 
@@ -264,7 +265,8 @@ export default function DebugPanel({
           <DataTab
             feeds={feeds}
             backgroundIndex={backgroundIndex}
-            currentDayOffset={currentDayOffset}
+            historyRound={historyRound}
+            historyDone={historyDone}
           />
         )}
         {activeTab === "Events" && <EventsTab />}
