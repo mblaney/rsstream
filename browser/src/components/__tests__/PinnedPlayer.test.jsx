@@ -24,12 +24,17 @@ function createMockUser(media, tracks = {}) {
     }
     return {
       next: id => ({
-        then: resolve => resolve(media[id] ?? null),
-        next: () => ({
-          then: resolve => resolve(media[id]?.meta ?? null),
-          on: (cb, get) => get && cb(media[id]?.meta ?? null),
-          off: () => {},
-        }),
+        next: key =>
+          key === "chunks"
+            ? {
+                next: idx => ({
+                  then: resolve => resolve(media[id]?.chunks?.[idx] ?? null),
+                }),
+              }
+            : {
+                on: (cb, get) => get && cb(media[id]?.meta ?? null),
+                off: () => {},
+              },
       }),
     }
   }

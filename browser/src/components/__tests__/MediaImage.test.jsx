@@ -4,18 +4,27 @@ import SEA from "@mblaney/holster/src/sea.js"
 import MediaImage from "../MediaImage"
 import {mediaCopyId} from "../../utils/userData.js"
 
+// A chunk that's still being read.
+const reading = Symbol("reading")
+
 // The host's media and a bookmark's copies by id, with meta listeners that
 // can be fired from a test.
 function createMockUser(media, copies = {}) {
   const listeners = new Map()
   const chain = nodes => ({
     next: id => ({
-      // Awaiting the media gives its meta and chunks together.
-      then: resolve => resolve(nodes[id] ?? null),
       next: key => {
         if (key === "chunks") {
-          // Awaiting the chain gives the chunks read.
-          return {then: resolve => resolve(nodes[id]?.chunks ?? null)}
+          // Awaiting the chain gives the chunks read, or one chunk by index.
+          return {
+            then: resolve => resolve(nodes[id]?.chunks ?? null),
+            next: idx => ({
+              then: resolve => {
+                const chunk = nodes[id]?.chunks?.[idx]
+                if (chunk !== reading) resolve(chunk ?? null)
+              },
+            }),
+          }
         }
         return {
           then: resolve => resolve(nodes[id]?.meta ?? null),
@@ -80,6 +89,17 @@ describe("MediaImage", () => {
     const user = createMockUser({b: {meta: {failed: true}}})
     await act(async () => {
       render(<MediaImage user={user} host="host-pub" id="b" alt="photo" />)
+    })
+
+    expect(screen.getByTestId("BrokenImageIcon")).toBeTruthy()
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+  })
+
+  it("shows a broken image when a stored chunk can't be read", async () => {
+    const meta = {mimeType: "image/webp", chunkCount: 2}
+    const user = createMockUser({c: {meta, chunks: {0: {data: btoa("a")}}}})
+    await act(async () => {
+      render(<MediaImage user={user} host="host-pub" id="c" alt="photo" />)
     })
 
     expect(screen.getByTestId("BrokenImageIcon")).toBeTruthy()
@@ -209,7 +229,8 @@ describe("MediaImage", () => {
       width: 300,
       height: 400,
     }
-    const user = createMockUser({h: {meta, chunks: {0: {data: btoa("a")}}}})
+    const chunks = {0: {data: btoa("a")}, 1: reading}
+    const user = createMockUser({h: {meta, chunks}})
     await act(async () => {
       render(<MediaImage user={user} host="host-pub" id="h" alt="" />)
     })
@@ -219,7 +240,7 @@ describe("MediaImage", () => {
     expect(getComputedStyle(skeleton).aspectRatio).toBe("300/400")
   })
 
-  it("loads stored media in one read and gives the image its size", async () => {
+  it("loads stored media and gives the image its size", async () => {
     const meta = {
       mimeType: "image/webp",
       chunkCount: 1,

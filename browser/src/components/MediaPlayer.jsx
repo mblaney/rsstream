@@ -1,14 +1,15 @@
 import {useEffect, useState} from "react"
 import Box from "@mui/material/Box"
 import Button from "@mui/material/Button"
-import LinearProgress from "@mui/material/LinearProgress"
 import Typography from "@mui/material/Typography"
 import PictureInPictureAltIcon from "@mui/icons-material/PictureInPictureAlt"
 import PlayArrowIcon from "@mui/icons-material/PlayArrow"
 import MediaImage from "./MediaImage.jsx"
+import MediaProgress from "./MediaProgress.jsx"
 import PlaybackControls from "./PlaybackControls.jsx"
 import {usePlayer} from "./PinnedPlayer.jsx"
-import {useMediaUrl} from "../utils/useMediaUrl.js"
+import {useMediaMeta, useMediaUrl} from "../utils/useMediaUrl.js"
+import {usePreloadFailed} from "../utils/preloadMedia.js"
 import {formatTime, usePlayback} from "../utils/usePlayback.js"
 import {readTrack} from "../utils/userData.js"
 
@@ -35,11 +36,7 @@ const InlineMedia = ({
     )
   }
   if (media.status === "loading") {
-    return (
-      <Box sx={{py: 1}}>
-        <LinearProgress aria-label={`Loading ${kind}`} />
-      </Box>
-    )
+    return <MediaProgress kind={kind} percent={media.percent} sx={{py: 1}} />
   }
 
   const pictureInPicture =
@@ -103,6 +100,8 @@ const MediaPlayer = ({
   const player = usePlayer()
   const [playing, setPlaying] = useState(false)
   const [track, setTrack] = useState(null)
+  const meta = useMediaMeta(user, host, id)
+  const preloadFailed = usePreloadFailed(id)
   const pinned = kind === "audio" && player
 
   useEffect(() => {
@@ -139,6 +138,22 @@ const MediaPlayer = ({
     )
   }
 
+  // A bookmark can play its own copy when the host's isn't there.
+  if (!bookmark && meta === null) {
+    return (
+      <Typography variant="body2" color="text.secondary">
+        This {kind} is still being stored.
+      </Typography>
+    )
+  }
+  if (!bookmark && meta && !meta.mimeType) {
+    return (
+      <Typography variant="body2" color="text.secondary">
+        This {kind} isn't available.
+      </Typography>
+    )
+  }
+
   // The same rule as usePlayback, which resumes unless it's at the end.
   const atEnd = track && track.time >= track.duration - 5
   const label = atEnd
@@ -161,9 +176,19 @@ const MediaPlayer = ({
           dataKey={bookmark ? dataKey : undefined}
         />
       )}
+      {preloadFailed && !bookmark && (
+        <Typography variant="body2" color="text.secondary">
+          This {kind} couldn't be loaded.
+        </Typography>
+      )}
       <Button size="small" startIcon={<PlayArrowIcon />} onClick={play}>
         {label}
       </Button>
+      {meta?.size > 0 && (
+        <Typography variant="caption" color="text.secondary">
+          {Math.max(1, Math.round(meta.size / 1048576))} MB
+        </Typography>
+      )}
     </Box>
   )
 }

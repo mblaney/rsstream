@@ -46,15 +46,49 @@ async function keepCopy(user, host, dataKey, id) {
   if (!copy?.ct) await copyMedia(user, host, dataKey, id)
 }
 
-// Reads the host's media in one request, which resolves its meta and chunks
-// in parallel. Media that isn't stored yet is listened for, since the server
-// writes meta once it's stored, or failed. Meta without a mimeType has been
-// deleted. fallback is called when the host's media can't be used, for a
-// bookmark to use its own copy.
+// Reads each of the host's chunks for media, in parallel, setting the percent
+// read as they arrive. Returns their data, which is undefined for any that
+// are missing.
+async function readChunks(user, host, id, meta, entry) {
+  let read = 0
+  return Promise.all(
+    Array.from({length: meta.chunkCount}, async (_, idx) => {
+      const chunk = await user
+        .get([host, "media"])
+        .next(id)
+        .next("chunks")
+        .next(idx)
+      const percent = Math.floor((++read * 100) / meta.chunkCount)
+      if (percent !== entry.percent) update(entry, {percent})
+      return chunk?.data
+    }),
+  )
+}
+
+// Reads the host's media once its meta says it's stored. Media that isn't
+// stored yet is listened for, since the server writes meta once it's stored,
+// or failed. Meta without a mimeType has been deleted, and media with a chunk
+// that can't be read has failed. fallback is called when the host's media
+// can't be used, for a bookmark to use its own copy.
 function listenToHost(user, host, id, dataKey, entry, fallback) {
-  const show = (meta, chunks) => {
-    const parts = chunkData(chunks).map(chunk => chunk.data)
-    if (parts.length !== meta.chunkCount) return
+  const handler = async meta => {
+    if (entry.status === "ready" || entry.reading) return
+
+    if (!meta?.mimeType) {
+      if (meta) update(entry, {status: "failed"})
+      fallback?.()
+      return
+    }
+
+    sized(entry, meta)
+    entry.reading = true
+    const parts = await readChunks(user, host, id, meta, entry)
+    entry.reading = false
+    if (parts.includes(undefined)) {
+      update(entry, {status: "failed"})
+      fallback?.()
+      return
+    }
 
     if (dataKey && !entry.kept) {
       entry.kept = true
@@ -62,39 +96,9 @@ function listenToHost(user, host, id, dataKey, entry, fallback) {
     }
     ready(entry, parts, meta)
   }
-  const handler = async meta => {
-    if (!meta || entry.status === "ready") return
-
-    if (!meta.mimeType) {
-      update(entry, {status: "failed"})
-      fallback?.()
-      return
-    }
-
-    sized(entry, meta)
-    show(meta, await user.get([host, "media"]).next(id).next("chunks"))
-  }
-
-  let listening = false
   const meta = () => user.get([host, "media"]).next(id).next("meta")
-  user
-    .get([host, "media"])
-    .next(id)
-    .then(media => {
-      if (entry.status === "ready" || entry.refCount === 0) return
-
-      if (media?.meta?.mimeType && media.chunks) {
-        sized(entry, media.meta)
-        show(media.meta, media.chunks)
-        if (entry.status === "ready") return
-      }
-      fallback?.()
-      listening = true
-      meta().on(handler, true)
-    })
-  return () => {
-    if (listening) meta().off(handler)
-  }
+  meta().on(handler, true)
+  return () => meta().off(handler)
 }
 
 // Listens for a bookmark's own copy of the media.
@@ -167,9 +171,28 @@ function release(id) {
   if (entry.url) URL.revokeObjectURL(entry.url)
 }
 
-// Returns {status, url, width, height} for a media id stored by the host,
-// where status is loading, ready or failed. The size is known once its meta
-// arrives, which can be before the rest of it. Pass dataKey for a bookmark,
+// Returns the host's meta for media, which is undefined until it's been read
+// and null when the media isn't stored yet. It's listened for, so it changes
+// once the server has stored the media, or failed to.
+export function useMediaMeta(user, host, id) {
+  const [meta, setMeta] = useState(undefined)
+
+  useEffect(() => {
+    if (!host || !id) return
+
+    const handler = found => setMeta(found ?? null)
+    const node = () => user.get([host, "media"]).next(id).next("meta")
+    node().on(handler, true)
+    return () => node().off(handler)
+  }, [user, host, id])
+
+  return meta
+}
+
+// Returns {status, url, width, height, percent} for a media id stored by the
+// host, where status is loading, ready or failed. The size is known once its
+// meta arrives, which can be before the rest of it, and percent is how much
+// of the host's copy has been read. Pass dataKey for a bookmark,
 // which also has its own copy.
 export function useMediaUrl(user, host, id, dataKey) {
   const [state, setState] = useState({status: "loading", url: null})
@@ -184,6 +207,7 @@ export function useMediaUrl(user, host, id, dataKey) {
         url: entry.url,
         width: entry.width,
         height: entry.height,
+        percent: entry.percent,
       })
     entry.listeners.add(listener)
     listener()

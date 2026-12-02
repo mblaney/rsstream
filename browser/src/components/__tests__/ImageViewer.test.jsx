@@ -4,13 +4,28 @@ import userEvent from "@testing-library/user-event"
 import {ZoomableImage} from "../ImageViewer"
 
 describe("ZoomableImage", () => {
-  it("opens the image full screen when it's tapped", async () => {
+  it("opens the image over itself when it's tapped, hiding the original", async () => {
     render(<ZoomableImage src="photo.png" alt="A photo" />)
+    const image = screen.getByRole("img", {name: "A photo"})
+    image.getBoundingClientRect = () => ({
+      left: 10,
+      top: 120,
+      width: 300,
+      height: 200,
+    })
 
-    await userEvent.click(screen.getByRole("img", {name: "A photo"}))
+    await userEvent.click(image)
 
     const viewer = await screen.findByRole("dialog")
-    expect(viewer.querySelector("img")).toHaveAttribute("src", "photo.png")
+    const shown = viewer.querySelector("img")
+    expect(shown).toHaveAttribute("src", "photo.png")
+    expect(shown.style).toMatchObject({
+      left: "10px",
+      top: "120px",
+      width: "300px",
+      height: "200px",
+    })
+    expect(image.style.visibility).toBe("hidden")
     // The page shows through behind the image.
     expect(getComputedStyle(viewer).backgroundColor).toBe("rgba(0, 0, 0, 0)")
   })
@@ -38,13 +53,21 @@ describe("ZoomableImage", () => {
     expect(await screen.findByRole("dialog")).toBeTruthy()
   })
 
-  it("closes with the close button or the back gesture", async () => {
+  it("closes when tapped outside the image, or with the back gesture", async () => {
     render(<ZoomableImage src="photo.png" alt="A photo" />)
 
     await userEvent.click(screen.getByRole("img"))
-    await userEvent.click(
-      await screen.findByRole("button", {name: "Close image"}),
-    )
+    const viewer = await screen.findByRole("dialog")
+    viewer.querySelector("img").getBoundingClientRect = () => ({
+      left: 10,
+      top: 100,
+      right: 310,
+      bottom: 300,
+    })
+    // The image doesn't receive taps, so a tap over it reaches the viewer.
+    fireEvent.click(viewer, {clientX: 100, clientY: 200})
+    expect(screen.getByRole("dialog")).toBeTruthy()
+    fireEvent.click(viewer, {clientX: 100, clientY: 400})
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
 
     await userEvent.click(screen.getByRole("img"))

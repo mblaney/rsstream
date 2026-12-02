@@ -817,6 +817,15 @@ async function authenticated() {
   updateFeeds()
   setInterval(updateFeeds, 86400000)
 
+  // Clients compare this to their own clock to show whether they're receiving
+  // updates.
+  setInterval(() => {
+    user
+      .get("status")
+      .put({time: Date.now()})
+      .catch(err => console.log("Error updating status:", err))
+  }, 5000)
+
   startMedia(user, MEDIA_FILE).catch(err =>
     console.log("Error starting media:", err),
   )

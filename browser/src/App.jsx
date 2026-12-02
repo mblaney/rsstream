@@ -24,6 +24,8 @@ import Help from "./components/Help"
 import AppSettings from "./components/AppSettings"
 import {PlayerProvider} from "./components/PinnedPlayer.jsx"
 import {logEvent} from "./utils/debugEvents"
+import {preloadItems} from "./utils/preloadMedia.js"
+import {useSyncStatus} from "./utils/useSyncStatus.js"
 import {readBookmarks, readFeeds, removeFeed} from "./utils/userData.js"
 
 // If on localhost assume Holster is directly available and use the default
@@ -91,7 +93,6 @@ const App = () => {
   const loggedIn = !!user.is
   const [feeds, setFeeds] = useState({})
   const [bookmarkItems, setBookmarkItems] = useState({})
-  const [backgroundIndex, setBackgroundIndex] = useState(0)
   // The days each feed has items on, newest first, from feedDays on the host.
   const [feedDays, setFeedDays] = useState({})
   // The days of history loaded for each feed, and how many times history has
@@ -171,6 +172,12 @@ const App = () => {
     }
   }, [host])
 
+  const syncStatus = useSyncStatus(user, host)
+  const statusAppBar = useMemo(
+    () => ({...appBar, status: syncStatus}),
+    [syncStatus],
+  )
+
   // Listen to account updates
   const accountsReady = useAccountSync(holster, user, host, code)
   // Encrypts the user's own data, see utils/userData.js.
@@ -183,7 +190,6 @@ const App = () => {
     const feedHandlers = new Map() // Track feed listener callbacks
     const itemHandlers = new Map() // Track item listener callbacks
     const dayHandlers = new Map() // Track feed day listener callbacks
-    const staggerTimeouts = [] // Track pending stagger timeouts for cleanup
 
     const setupFeedsListener = userFeeds => {
       // Store user-specific feed metadata (defaultGroup etc.) in app state so
@@ -213,7 +219,6 @@ const App = () => {
 
       if (urlListChanged) {
         setHostFeedsProcessed(false)
-        setBackgroundIndex(0)
         setHistoryRound(0)
       }
 
@@ -237,11 +242,9 @@ const App = () => {
         }
       }
 
-      // Set up listeners for each of the feeds, staggered to avoid
-      // flooding the connection on cold start (no IndexedDB data).
+      // Set up listeners for each of the feeds.
       const settling = {count: 0}
       const settledUrls = new Set()
-      let newFeedIndex = 0
       for (const url of userFeedUrls) {
         if (feedHandlers.has(url)) {
           continue // Already listening
@@ -302,25 +305,16 @@ const App = () => {
           setFeedDays(d => ({...d, [url]: keys}))
         }
 
-        // Register handlers in maps immediately to prevent duplicate setup,
-        // but delay the actual .on() calls to stagger connection requests.
         feedHandlers.set(url, feedHandler)
         itemHandlers.set(url, itemHandler)
         dayHandlers.set(url, dayHandler)
-        const staggerDelay = (newFeedIndex + 1) * 100
-        newFeedIndex++
-        const timeoutId = setTimeout(() => {
-          // Skip if this feed was removed before the timeout fired
-          if (!feedHandlers.has(url)) return
-          user.get([host, "feeds"]).next(url).on(feedHandler, true)
-          user
-            .get([host, "feedItems"])
-            .next(url)
-            .next(currentDay)
-            .on(itemHandler, true)
-          user.get([host, "feedDays"]).next(url).on(dayHandler, true)
-        }, staggerDelay)
-        staggerTimeouts.push(timeoutId)
+        user.get([host, "feeds"]).next(url).on(feedHandler, true)
+        user
+          .get([host, "feedItems"])
+          .next(url)
+          .next(currentDay)
+          .on(itemHandler, true)
+        user.get([host, "feedDays"]).next(url).on(dayHandler, true)
       }
 
       // Update feedUrlsRef for background loading
@@ -342,9 +336,6 @@ const App = () => {
     user.get("public").next("feeds").on(feedsListener, true, {nested: true})
 
     return () => {
-      // Cancel any pending stagger timeouts
-      staggerTimeouts.forEach(id => clearTimeout(id))
-
       // Clean up all listeners
       user.get("public").next("feeds").off(feedsListener)
 
@@ -425,64 +416,55 @@ const App = () => {
     const loaded = loadedDaysRef.current[url]
     return feedDays[url]?.every(d => d === currentDay || loaded?.has(d))
   })
-  // Set while a day is being fetched, so a change to feedDays doesn't start
-  // another for the same feed.
+  // Set while a round is being fetched, so a change to feedDays doesn't start
+  // another.
   const fetchingRef = useRef(false)
 
-  // Loads history one feed at a time, fetching the newest day from each feed's
-  // days that hasn't been loaded yet. A round goes through every feed, and the
-  // next round only starts when requested via requestMoreHistory.
+  // Loads history in rounds, fetching the newest day that hasn't been loaded
+  // yet for every feed at once. The next round only starts when requested via
+  // requestMoreHistory.
   useEffect(() => {
     if (!hostFeedsProcessed || !feedsLoaded || !pendingHistoryRequest) return
     if (historyDone || fetchingRef.current) return
 
-    const url = feedUrlsRef.current[backgroundIndex]
-    if (!url) return
+    const requests = []
+    for (const url of feedUrlsRef.current) {
+      const loaded = (loadedDaysRef.current[url] ??= new Set())
+      const dayToFetch = (feedDays[url] ?? []).find(
+        d => d !== currentDay && !loaded.has(d),
+      )
+      if (!dayToFetch) continue
 
-    // Move to the next feed, or finish the round once they've all had a turn.
-    const next = () => {
-      if (backgroundIndex + 1 < feedUrlsRef.current.length) {
-        setBackgroundIndex(index => index + 1)
-        return
-      }
+      loaded.add(dayToFetch)
+      const day = new Date(dayToFetch).toDateString()
+      logEvent("BG_REQUEST", {url, day})
+      const request = user
+        .get([host, "feedItems"])
+        .next(url)
+        .next(dayToFetch)
+        .then(dayItems => {
+          const items = deserializeDayItems(dayItems)
+          logEvent("BG_RESPONSE", {
+            url,
+            day,
+            items: items ? Object.keys(items).length : null,
+          })
+          if (items) setFeeds(f => withDayItems(f, url, dayToFetch, items))
+        })
+      requests.push(request)
+    }
 
-      setBackgroundIndex(0)
+    fetchingRef.current = true
+    Promise.allSettled(requests).then(() => {
+      fetchingRef.current = false
       setHistoryRound(round => round + 1)
       setHistoryDayLoaded(n => n + 1)
       // Auto-load 3 rounds before requiring scrollback to trigger more
       if (historyRound > 1) setPendingHistoryRequest(false)
-    }
-
-    const loaded = (loadedDaysRef.current[url] ??= new Set())
-    const dayToFetch = (feedDays[url] ?? []).find(
-      d => d !== currentDay && !loaded.has(d),
-    )
-    if (!dayToFetch) {
-      next()
-      return
-    }
-
-    loaded.add(dayToFetch)
-    fetchingRef.current = true
-    logEvent("BG_REQUEST", {url, day: new Date(dayToFetch).toDateString()})
-    user
-      .get([host, "feedItems"])
-      .next(url)
-      .next(dayToFetch, dayItems => {
-        fetchingRef.current = false
-        const items = deserializeDayItems(dayItems)
-        logEvent("BG_RESPONSE", {
-          url,
-          day: new Date(dayToFetch).toDateString(),
-          items: items ? Object.keys(items).length : null,
-        })
-        if (items) setFeeds(f => withDayItems(f, url, dayToFetch, items))
-        next()
-      })
+    })
   }, [
     hostFeedsProcessed,
     feedsLoaded,
-    backgroundIndex,
     pendingHistoryRequest,
     historyRound,
     historyDone,
@@ -490,6 +472,26 @@ const App = () => {
     currentDay,
     host,
   ])
+
+  // Reads the media of items as they arrive, so it's ready before it's shown.
+  const preloadedRef = useRef(new Set())
+  useEffect(() => {
+    if (!host) return
+
+    const items = []
+    for (const [url, feed] of Object.entries(feeds)) {
+      for (const [day, dayItems] of Object.entries(feed.items ?? {})) {
+        for (const [guid, item] of Object.entries(dayItems ?? {})) {
+          const key = `${url} ${day} ${guid}`
+          if (!item || preloadedRef.current.has(key)) continue
+
+          preloadedRef.current.add(key)
+          items.push(item)
+        }
+      }
+    }
+    if (items.length > 0) preloadItems(user, host, items)
+  }, [feeds, host])
 
   const requestMoreHistory = useCallback(() => {
     setPendingHistoryRequest(true)
@@ -625,7 +627,7 @@ const App = () => {
                     loggedIn={!!user.is}
                     mode={mode}
                     setMode={setMode}
-                    appBar={appBar}
+                    appBar={statusAppBar}
                   >
                     <Signup user={user} />
                   </FormLayout>
@@ -638,7 +640,7 @@ const App = () => {
                     loggedIn={!!user.is}
                     mode={mode}
                     setMode={setMode}
-                    appBar={appBar}
+                    appBar={statusAppBar}
                   >
                     <Register user={user} />
                   </FormLayout>
@@ -651,7 +653,7 @@ const App = () => {
                     loggedIn={!!user.is}
                     mode={mode}
                     setMode={setMode}
-                    appBar={appBar}
+                    appBar={statusAppBar}
                   >
                     <Login user={user} host={host} />
                   </FormLayout>
@@ -664,7 +666,7 @@ const App = () => {
                     loggedIn={!!user.is}
                     mode={mode}
                     setMode={setMode}
-                    appBar={appBar}
+                    appBar={statusAppBar}
                   >
                     <ValidateEmail
                       code={params.get("code")}
@@ -680,7 +682,7 @@ const App = () => {
                     loggedIn={!!user.is}
                     mode={mode}
                     setMode={setMode}
-                    appBar={appBar}
+                    appBar={statusAppBar}
                   >
                     <ResetPassword loggedIn={!!user.is} />
                   </FormLayout>
@@ -693,7 +695,7 @@ const App = () => {
                     loggedIn={!!user.is}
                     mode={mode}
                     setMode={setMode}
-                    appBar={appBar}
+                    appBar={statusAppBar}
                   >
                     <UpdatePassword
                       user={user}
@@ -715,7 +717,7 @@ const App = () => {
                       code={code}
                       mode={mode}
                       setMode={setMode}
-                      appBar={appBar}
+                      appBar={statusAppBar}
                     />
                   ) : (
                     <Navigate to="/login" />
@@ -729,7 +731,7 @@ const App = () => {
                     loggedIn={user.is}
                     mode={mode}
                     setMode={setMode}
-                    appBar={appBar}
+                    appBar={statusAppBar}
                   />
                 }
               />
@@ -744,7 +746,7 @@ const App = () => {
                       dataKey={dataKey}
                       mode={mode}
                       setMode={setMode}
-                      appBar={appBar}
+                      appBar={statusAppBar}
                       feeds={feeds}
                       feedsLoaded={feedsLoaded}
                       debugMode={debugMode}
@@ -772,7 +774,6 @@ const App = () => {
           accountsReady={accountsReady}
           feedsLoaded={feedsLoaded}
           hostFeedsProcessed={hostFeedsProcessed}
-          backgroundIndex={backgroundIndex}
           historyRound={historyRound}
           historyDone={historyDone}
         />

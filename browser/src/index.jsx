@@ -11,3 +11,6 @@ root.render(
 )
 
 serviceWorkerRegistration.register()
+
+// Asks the browser not to clear stored feeds and media when space runs low.
+navigator.storage?.persist?.().catch(console.error)

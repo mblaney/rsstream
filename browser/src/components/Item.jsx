@@ -184,8 +184,8 @@ const Item = ({
         .catch(console.error)
     }
 
-    // Images the host hasn't stored yet are copied when the bookmark is shown.
-    for (const id of itemMediaIds(data)) {
+    // Media the host hasn't stored yet is copied when the bookmark is shown.
+    for (const id of Object.values(itemMediaIds(data)).flat()) {
       await copyMedia(user, host, dataKey, id).catch(console.error)
     }
   }
@@ -199,9 +199,9 @@ const Item = ({
     for (const other of Object.values(bookmarkItems ?? {})) {
       if (other?.guid === item.guid) continue
 
-      for (const id of itemMediaIds(other)) used.add(id)
+      for (const id of Object.values(itemMediaIds(other)).flat()) used.add(id)
     }
-    for (const id of itemMediaIds(item)) {
+    for (const id of Object.values(itemMediaIds(item)).flat()) {
       if (used.has(id)) continue
 
       await removeMediaCopy(user, dataKey, id).catch(console.error)

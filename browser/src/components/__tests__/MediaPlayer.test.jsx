@@ -26,12 +26,17 @@ function createMockUser(media, tracks = {}) {
     }
     return {
       next: id => ({
-        then: resolve => resolve(media[id] ?? null),
-        next: () => ({
-          then: resolve => resolve(media[id]?.meta ?? null),
-          on: (cb, get) => get && cb(media[id]?.meta ?? null),
-          off: () => {},
-        }),
+        next: key =>
+          key === "chunks"
+            ? {
+                next: idx => ({
+                  then: resolve => resolve(media[id]?.chunks?.[idx] ?? null),
+                }),
+              }
+            : {
+                on: (cb, get) => get && cb(media[id]?.meta ?? null),
+                off: () => {},
+              },
       }),
     }
   })
@@ -79,7 +84,9 @@ describe("MediaPlayer", () => {
       <MediaPlayer user={user} host="host-pub" id="a" kind="audio" />,
     )
 
-    expect(user.get).not.toHaveBeenCalled()
+    // Only its meta is read, to show whether it's playable.
+    await screen.findByRole("button", {name: "Play audio"})
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole("button", {name: "Play audio"}))
 
     await waitFor(() => {
@@ -97,9 +104,18 @@ describe("MediaPlayer", () => {
     const user = createMockUser({v: {meta: {failed: true}}})
     render(<MediaPlayer user={user} host="host-pub" id="v" kind="video" />)
 
-    await userEvent.click(screen.getByRole("button", {name: "Play video"}))
-
     expect(await screen.findByText("This video isn't available.")).toBeTruthy()
+    expect(screen.queryByRole("button", {name: "Play video"})).toBeNull()
+  })
+
+  it("says when the media is still being stored", async () => {
+    const user = createMockUser({})
+    render(<MediaPlayer user={user} host="host-pub" id="v" kind="audio" />)
+
+    expect(
+      await screen.findByText("This audio is still being stored."),
+    ).toBeTruthy()
+    expect(screen.queryByRole("button", {name: "Play audio"})).toBeNull()
   })
 
   it("resumes from the reader's track", async () => {

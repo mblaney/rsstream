@@ -120,17 +120,32 @@ export async function removeBookmark(user, dataKey, guid) {
   await removePlain(user, "bookmarks", guid)
 }
 
-// Returns the ids of the media stored by the host that an item uses.
+// Returns the ids in an enclosure's photo, audio or video, which are keys
+// in a stored item and a list in a shown one. Old items have links instead.
+function enclosureIds(value) {
+  const ids = Array.isArray(value)
+    ? value.map(v => (typeof v === "string" ? v : v?.id))
+    : Object.keys(value ?? {})
+  return ids.filter(id => id && !id.includes("://"))
+}
+
+// Returns the ids of the media stored by the host that an item uses, by
+// type.
 export function itemMediaIds(item) {
-  const ids = new Set()
-  const content = item.content ?? ""
-  for (const [, id] of content.matchAll(/data-media-id="([^"]+)"/g)) {
-    ids.add(id)
+  const image = new Set()
+  const audioVideo = new Set()
+  const tags = /<(img|audio|video|source)\b[^>]*>/gi
+  for (const [tag, name] of (item.content ?? "").matchAll(tags)) {
+    const id = tag.match(/data-media-id="([^"]+)"/)?.[1]
+    if (id) (name.toLowerCase() === "img" ? image : audioVideo).add(id)
+    const poster = tag.match(/data-poster-id="([^"]+)"/)?.[1]
+    if (poster) image.add(poster)
   }
-  for (const photo of item.enclosure?.photo ?? []) {
-    if (photo.id) ids.add(photo.id)
+  for (const id of enclosureIds(item.enclosure?.photo)) image.add(id)
+  for (const kind of ["audio", "video"]) {
+    for (const id of enclosureIds(item.enclosure?.[kind])) audioVideo.add(id)
   }
-  return [...ids]
+  return {image: [...image], audioVideo: [...audioVideo]}
 }
 
 // Bookmarks keep their own copies of the host's media, since the host deletes

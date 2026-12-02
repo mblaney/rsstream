@@ -146,19 +146,40 @@ describe("userData", () => {
     expect(await readBookmarks(entries, key)).toEqual({})
   })
 
-  it("finds the media an item uses", () => {
-    const photo = [
-      {id: "a", alt: ""},
-      {id: "c", alt: ""},
-    ]
+  it("finds the media a shown item uses, by type", () => {
     const item = {
-      content: '<img data-media-id="a"><p>text</p><img data-media-id="b">',
-      enclosure: {photo},
+      content:
+        '<img data-media-id="a"><p>text</p><video data-media-id="v" ' +
+        'data-poster-id="p"></video><audio><source data-media-id="s"></audio>',
+      enclosure: {
+        photo: [
+          {id: "a", alt: ""},
+          {id: "c", alt: ""},
+        ],
+        audio: ["episode", "https://e.com/a.mp3"],
+        video: ["clip"],
+      },
     }
-    expect(itemMediaIds(item)).toEqual(["a", "b", "c"])
+    expect(itemMediaIds(item)).toEqual({
+      image: ["a", "p", "c"],
+      audioVideo: ["v", "s", "episode", "clip"],
+    })
     // Old bookmarks have links instead of ids.
     const old = {enclosure: {photo: [{link: "https://e.com"}]}}
-    expect(itemMediaIds(old)).toEqual([])
+    expect(itemMediaIds(old)).toEqual({image: [], audioVideo: []})
+  })
+
+  it("finds the media a stored item uses", () => {
+    const item = {
+      enclosure: {
+        photo: {photo: "alt", "https://e.com/a.jpg": ""},
+        audio: {episode: true, "https://e.com/a.mp3": true},
+      },
+    }
+    expect(itemMediaIds(item)).toEqual({
+      image: ["photo"],
+      audioVideo: ["episode"],
+    })
   })
 
   it("copies the host's media for a bookmark, encrypted", async () => {

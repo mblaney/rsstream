@@ -88,7 +88,7 @@ function ListenersTab({accountsReady, feedsLoaded, hostFeedsProcessed}) {
   )
 }
 
-function DataTab({feeds, backgroundIndex, historyRound, historyDone}) {
+function DataTab({feeds, historyRound, historyDone}) {
   const feedEntries = Object.entries(feeds)
   const totalFeeds = feedEntries.length
   return (
@@ -98,9 +98,7 @@ function DataTab({feeds, backgroundIndex, historyRound, historyDone}) {
       </div>
       <div style={s.row}>
         <span style={s.label}>Background loading:</span>{" "}
-        {historyDone
-          ? "complete"
-          : `feed ${Math.min(backgroundIndex + 1, totalFeeds || 0)}/${totalFeeds || 0}, round ${historyRound + 1}`}
+        {historyDone ? "complete" : `round ${historyRound + 1}`}
       </div>
       <div style={{marginTop: 8}}>
         {feedEntries.map(([url, feed]) => (
@@ -223,7 +221,6 @@ export default function DebugPanel({
   accountsReady,
   feedsLoaded,
   hostFeedsProcessed,
-  backgroundIndex,
   historyRound,
   historyDone,
 }) {
@@ -264,7 +261,6 @@ export default function DebugPanel({
         {activeTab === "Data" && (
           <DataTab
             feeds={feeds}
-            backgroundIndex={backgroundIndex}
             historyRound={historyRound}
             historyDone={historyDone}
           />

@@ -1,11 +1,11 @@
 import {createContext, useContext, useEffect, useState} from "react"
 import Box from "@mui/material/Box"
 import IconButton from "@mui/material/IconButton"
-import LinearProgress from "@mui/material/LinearProgress"
 import Link from "@mui/material/Link"
 import Paper from "@mui/material/Paper"
 import Typography from "@mui/material/Typography"
 import CloseIcon from "@mui/icons-material/Close"
+import MediaProgress from "./MediaProgress.jsx"
 import PlaybackControls from "./PlaybackControls.jsx"
 import {useMediaUrl} from "../utils/useMediaUrl.js"
 import {usePlayback} from "../utils/usePlayback.js"
@@ -125,7 +125,7 @@ const PinnedBar = ({user, host, dataKey, media, setPaused, close}) => {
       )}
       {(loaded.status === "loading" || track === undefined) &&
         loaded.status !== "failed" && (
-          <LinearProgress aria-label="Loading audio" sx={{my: 1}} />
+          <MediaProgress kind="audio" percent={loaded.percent} sx={{my: 1}} />
         )}
       {ready && (
         <audio
