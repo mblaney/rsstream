@@ -26,29 +26,18 @@ function createMockUser(media, tracks = {}) {
     }
     return {
       next: id => ({
-        next: key =>
-          key === "chunks"
-            ? {
-                next: idx => ({
-                  then: resolve => resolve(media[id]?.chunks?.[idx] ?? null),
-                }),
-              }
-            : {
-                on: (cb, get) => get && cb(media[id]?.meta ?? null),
-                off: () => {},
-              },
+        next: () => ({
+          on: (cb, get) => get && cb(media[id]?.meta ?? null),
+          off: () => {},
+        }),
       }),
     }
   })
   return {get, puts}
 }
 
-const stored = {
-  a: {
-    meta: {mimeType: "audio/mpeg", chunkCount: 2},
-    chunks: {0: {data: btoa("ab")}, 1: {data: btoa("cd")}},
-  },
-}
+const ref = "a".repeat(43)
+const stored = {a: {meta: {mimeType: "audio/mpeg", blob: {"#": "&" + ref}}}}
 
 async function trackFor(id, track) {
   const {epriv} = await SEA.work(key.epriv, id, 1)
@@ -86,18 +75,15 @@ describe("MediaPlayer", () => {
 
     // Only its meta is read, to show whether it's playable.
     await screen.findByRole("button", {name: "Play audio"})
-    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    expect(container.querySelector("audio")).toBeNull()
     await userEvent.click(screen.getByRole("button", {name: "Play audio"}))
 
     await waitFor(() => {
       expect(container.querySelector("audio")).toHaveAttribute(
         "src",
-        "blob:media",
+        "/media/" + ref,
       )
     })
-    const blob = URL.createObjectURL.mock.calls[0][0]
-    expect(blob.type).toBe("audio/mpeg")
-    expect(blob.size).toBe(4)
   })
 
   it("says when the media isn't available", async () => {

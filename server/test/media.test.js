@@ -137,7 +137,7 @@ describe("media queue", async () => {
   const hits = {}
   const order = []
   let failures = 1
-  // Enough for three chunks.
+  // More than one of holster's 256KiB blob pieces.
   const mp3 = crypto.randomBytes(400 * 1024)
   const base = await startServer((req, res) => {
     hits[req.url] = (hits[req.url] ?? 0) + 1
@@ -163,6 +163,7 @@ describe("media queue", async () => {
     res.end("not an image")
   })
   const meta = id => user.get("media").next(id).next("meta")
+  const bytes = id => meta(id).next("blob").read()
   const file = path.join(dir, ".media.json")
   const saved = async () => JSON.parse(await fs.readFile(file, "utf8"))
   // Waits for the file to show id stored and no longer queued.
@@ -182,8 +183,7 @@ describe("media queue", async () => {
     const data = await saved()
     if (data.stored[id] || data.queue[id]) return false
 
-    const chunks = await user.get("media").next(id).next("chunks")
-    return !(await meta(id))?.mimeType && !chunks?.[0]?.data
+    return !(await meta(id))?.mimeType && !(await bytes(id))
   }
 
   await startMedia(user, file)
@@ -195,16 +195,7 @@ describe("media queue", async () => {
     assert.equal(stored.mimeType, "image/webp")
     assert.equal(stored.width, 800)
     assert.equal(stored.height, 600)
-    const chunks = await user.get("media").next(id).next("chunks")
-    const data = Buffer.from(
-      Object.keys(chunks)
-        .sort((a, b) => a - b)
-        .map(idx => chunks[idx].data)
-        .join(""),
-      "base64",
-    )
-    assert.equal(data.length, stored.size)
-    const info = await sharp(data).metadata()
+    const info = await sharp(await bytes(id)).metadata()
     assert.equal(info.format, "webp")
     assert.equal(info.width, 800)
     assert.equal(info.height, 600)
@@ -233,22 +224,15 @@ describe("media queue", async () => {
     }
   })
 
-  test("stores audio as it was downloaded, one chunk at a time", async () => {
+  test("stores audio as it was downloaded", async () => {
     const src = `${base}/audio.mp3`
     const id = mediaId(src)
     await queueMedia(user, "item-audio", new Map([[id, audioVideo(src)]]))
 
     const stored = await waitFor(() => meta(id))
     assert.equal(stored.mimeType, "audio/mpeg")
-    assert.equal(stored.size, mp3.length)
-    assert.equal(stored.chunkCount, 3)
-    const chunks = await user.get("media").next(id).next("chunks")
-    const data = Buffer.concat(
-      Object.keys(chunks)
-        .sort((a, b) => a - b)
-        .map(idx => Buffer.from(chunks[idx].data, "base64")),
-    )
-    assert.ok(data.equals(mp3))
+    assert.equal((await meta(id).next("blob")).size, mp3.length)
+    assert.ok(Buffer.from(await bytes(id)).equals(mp3))
     await savedAsStored(id)
     // The download isn't kept once it's stored.
     assert.deepEqual(await fs.readdir(path.join(dir, ".media-downloads")), [])

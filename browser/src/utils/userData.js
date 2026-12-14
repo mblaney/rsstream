@@ -1,14 +1,14 @@
 import SEA from "@mblaney/holster/src/sea.js"
 
-// A user's subscriptions, group names and feeds, and bookmarks are encrypted
-// with their data key, so only they and the host can read them. Encrypted
-// values are stored as SEA's own objects, which holster keeps as child nodes,
-// so listeners on them need {nested: true}. Entries in the old plain format
-// are still read, and are converted when they're next written.
+// A user's subscriptions, and group names and feeds, are encrypted with their
+// data key, so only they and the host can read them. Encrypted values are
+// stored as SEA's own objects, which holster keeps as child nodes, so
+// listeners on them need {nested: true}. Entries in the old plain format are
+// still read, and are converted when they're next written.
 //
-// Feeds and bookmarks are keyed by an id from one iteration of SEA.work,
-// which is an HMAC keyed with the data key, so the id is the same each time
-// but can't be matched to the url or guid without the key.
+// Feeds are keyed by an id from one iteration of SEA.work, which is an HMAC
+// keyed with the data key, so the id is the same each time but can't be
+// matched to the url without the key.
 
 // Returns the feeds a user is subscribed to, keyed by url.
 export async function readFeeds(entries, dataKey) {
@@ -86,20 +86,19 @@ export async function groupData(data, dataKey) {
   return update
 }
 
-// Returns bookmarked items keyed by guid.
-export async function readBookmarks(entries, dataKey) {
-  const bookmarks = {}
-  for (const [k, value] of Object.entries(entries ?? {})) {
-    if (!k || k === "_" || !value) continue
+// Bookmarks aren't encrypted. Each is keyed by guid, with the item as JSON,
+// since items have lists, and media holding the host's meta for each media
+// id the item uses. The meta's blob rel keeps the file on the relay for the
+// reader after the host removes its own copy.
 
-    if (value.ct) {
-      const item = await SEA.decrypt(value, dataKey)
-      if (item) bookmarks[item.guid] = item
-      continue
-    }
-    // Old plain entries are JSON strings keyed by guid.
+// Returns bookmarked items keyed by guid, each with its media.
+export function readBookmarks(entries) {
+  const bookmarks = {}
+  for (const [guid, value] of Object.entries(entries ?? {})) {
+    if (!guid || guid === "_" || typeof value?.item !== "string") continue
+
     try {
-      bookmarks[k] = typeof value === "string" ? JSON.parse(value) : value
+      bookmarks[guid] = {...JSON.parse(value.item), media: value.media ?? {}}
     } catch (err) {
       console.error(err)
     }
@@ -107,17 +106,61 @@ export async function readBookmarks(entries, dataKey) {
   return bookmarks
 }
 
-export async function saveBookmark(user, dataKey, item) {
-  const {epriv: id} = await SEA.work(dataKey.epriv, item.guid, 1)
-  const enc = await SEA.encrypt(item, dataKey)
-  await user.get("public").next("bookmarks").next(id).put(enc)
-  await removePlain(user, "bookmarks", item.guid)
+export async function saveBookmark(user, host, item) {
+  const media = {}
+  for (const id of Object.values(itemMediaIds(item)).flat()) {
+    const meta = await user.get([host, "media"]).next(id).next("meta")
+    if (meta?.blob) media[id] = meta
+  }
+  const {media: _, ...rest} = item
+  const bookmark = {item: JSON.stringify(rest)}
+  // Holster doesn't store an empty node.
+  if (Object.keys(media).length > 0) bookmark.media = media
+  await user.get("public").next("bookmarks").next(item.guid).put(bookmark)
 }
 
-export async function removeBookmark(user, dataKey, guid) {
-  const {epriv: id} = await SEA.work(dataKey.epriv, guid, 1)
-  await user.get("public").next("bookmarks").next(id).put(null)
-  await removePlain(user, "bookmarks", guid)
+// Adds media the host stored after the item was bookmarked.
+export async function saveBookmarkMedia(user, guid, id, meta) {
+  await user
+    .get("public")
+    .next("bookmarks")
+    .next(guid)
+    .next("media")
+    .next(id)
+    .put(meta)
+}
+
+export async function removeBookmark(user, guid) {
+  await user.get("public").next("bookmarks").next(guid).put(null)
+}
+
+// Converts bookmarks in older formats, encrypted ones and JSON strings, and
+// removes the encrypted media copies they used to keep.
+export async function convertBookmarks(user, host, entries, dataKey) {
+  let converted = false
+  for (const [k, value] of Object.entries(entries ?? {})) {
+    if (!k || k === "_" || !value || typeof value.item === "string") continue
+
+    converted = true
+    try {
+      const item = value.ct
+        ? await SEA.decrypt(value, dataKey)
+        : typeof value === "string"
+          ? JSON.parse(value)
+          : null
+      if (item?.guid) await saveBookmark(user, host, item)
+      if (item?.guid !== k) {
+        await user.get("public").next("bookmarks").next(k).put(null)
+      }
+    } catch (err) {
+      console.error(err)
+    }
+  }
+  if (!converted) return
+
+  // Writing null when there are no copies would add the key.
+  const copies = await user.get("public").next("media")
+  if (copies) await user.get("public").next("media").put(null)
 }
 
 // Returns the ids in an enclosure's photo, audio or video, which are keys
@@ -148,51 +191,9 @@ export function itemMediaIds(item) {
   return {image: [...image], audioVideo: [...audioVideo]}
 }
 
-// Bookmarks keep their own copies of the host's media, since the host deletes
-// media once no feed items use it. Copies are stored the same way as the
-// host's media, but encrypted, under ids that can't be matched to the host's.
-export async function mediaCopyId(dataKey, id) {
-  const {epriv} = await SEA.work(dataKey.epriv, id, 1)
-  return epriv
-}
-
-// Returns the data in a media node's chunks in order.
-export function chunkData(chunks) {
-  return Object.keys(chunks ?? {})
-    .filter(idx => chunks[idx])
-    .sort((a, b) => a - b)
-    .map(idx => chunks[idx])
-}
-
-// Copies media stored by the host for a bookmark. Returns false when the host
-// doesn't have it.
-export async function copyMedia(user, host, dataKey, id) {
-  const meta = await user.get([host, "media"]).next(id).next("meta")
-  if (!meta?.mimeType) return false
-
-  const chunks = await user.get([host, "media"]).next(id).next("chunks")
-  const parts = chunkData(chunks)
-  if (parts.length !== meta.chunkCount) return false
-
-  const copyId = await mediaCopyId(dataKey, id)
-  for (const [idx, chunk] of parts.entries()) {
-    const enc = await SEA.encrypt(chunk.data, dataKey)
-    await user
-      .get("public")
-      .next("media")
-      .next(copyId)
-      .next("chunks")
-      .next(idx)
-      .put(enc)
-  }
-  const enc = await SEA.encrypt(meta, dataKey)
-  await user.get("public").next("media").next(copyId).next("meta").put(enc)
-  return true
-}
-
 // A reader's track of audio and video is where they're up to in each, which
-// is synced across their devices. It's keyed like bookmarks, by an id that
-// can't be matched to the media without the data key.
+// is synced across their devices. It's keyed like feeds, by an id that can't
+// be matched to the media without the data key.
 export async function readTrack(user, dataKey, mediaId) {
   const {epriv: id} = await SEA.work(dataKey.epriv, mediaId, 1)
   const enc = await user.get("public").next("track").next(id)
@@ -203,9 +204,4 @@ export async function saveTrack(user, dataKey, mediaId, track) {
   const {epriv: id} = await SEA.work(dataKey.epriv, mediaId, 1)
   const enc = await SEA.encrypt(track, dataKey)
   await user.get("public").next("track").next(id).put(enc)
-}
-
-export async function removeMediaCopy(user, dataKey, id) {
-  const copyId = await mediaCopyId(dataKey, id)
-  await user.get("public").next("media").next(copyId).put(null)
 }

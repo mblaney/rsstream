@@ -2,11 +2,8 @@ import {describe, it, expect, beforeAll} from "vitest"
 import SEA from "@mblaney/holster/src/sea.js"
 import {createTestUser} from "../../__tests__/setup"
 import {
-  chunkData,
-  copyMedia,
+  convertBookmarks,
   itemMediaIds,
-  mediaCopyId,
-  removeMediaCopy,
   readFeeds,
   saveFeed,
   removeFeed,
@@ -14,6 +11,7 @@ import {
   groupData,
   readBookmarks,
   saveBookmark,
+  saveBookmarkMedia,
   removeBookmark,
 } from "../userData.js"
 
@@ -22,6 +20,15 @@ const feedUrl = "https://private.example.com/feed"
 
 describe("userData", () => {
   let user
+  // Bookmarks with their media nodes.
+  const bookmarks = () =>
+    new Promise(resolve => {
+      const once = entries => {
+        user.get("public").next("bookmarks").off(once)
+        resolve(entries)
+      }
+      user.get("public").next("bookmarks").on(once, true, {nested: true})
+    })
 
   beforeAll(async () => {
     user = await createTestUser()
@@ -123,27 +130,69 @@ describe("userData", () => {
     expect(data.text).toBe(null)
   })
 
-  it("saves and removes bookmarks, converting old plain ones", async () => {
-    const guid = "https://private.example.com/post/1"
-    await saveBookmark(user, key, {guid, title: "A post"})
+  it("saves a bookmark with the host's media, and removes it", async () => {
+    // The test user stores media the same way the host does.
+    const host = user.is.pub
+    const bytes = new Uint8Array([1, 2, 3])
+    await user
+      .get("media")
+      .next("photo")
+      .next("meta")
+      .put({mimeType: "image/webp", width: 2, blob: bytes})
+    const guid = "https://example.com/post/1"
+    const content = '<img data-media-id="photo"><img data-media-id="later">'
+    await saveBookmark(user, host, {guid, title: "A post", content})
 
-    let entries = await user.get("public").next("bookmarks")
-    expect(JSON.stringify(entries)).not.toContain("private.example.com")
-    expect((await readBookmarks(entries, key))[guid].title).toBe("A post")
+    let entries = await bookmarks()
+    const saved = readBookmarks(entries)[guid]
+    expect(saved.title).toBe("A post")
+    expect(saved.media.photo.width).toBe(2)
+    expect(saved.media.photo.blob["#"]).toMatch(/^&/)
+    expect(saved.media.later).toBeUndefined()
+    expect(
+      await user
+        .get("public")
+        .next("bookmarks")
+        .next(guid)
+        .next("media")
+        .next("photo")
+        .next("blob")
+        .read(),
+    ).toEqual(bytes)
 
-    const oldGuid = "old-guid"
+    await saveBookmarkMedia(user, guid, "later", {mimeType: "image/webp"})
+    entries = await bookmarks()
+    expect(readBookmarks(entries)[guid].media.later.mimeType).toBe("image/webp")
+
+    await removeBookmark(user, guid)
+    expect(readBookmarks(await bookmarks())).toEqual({})
+  })
+
+  it("converts encrypted and JSON bookmarks, and removes media copies", async () => {
+    const host = user.is.pub
+    const encrypted = await SEA.encrypt(
+      {guid: "enc-guid", title: "Secret"},
+      key,
+    )
+    await user.get("public").next("bookmarks").next("hidden-id").put(encrypted)
     await user
       .get("public")
       .next("bookmarks")
-      .next(oldGuid)
-      .put(JSON.stringify({guid: oldGuid, title: "Old post"}))
-    entries = await user.get("public").next("bookmarks")
-    expect((await readBookmarks(entries, key))[oldGuid].title).toBe("Old post")
+      .next("json-guid")
+      .put(JSON.stringify({guid: "json-guid", title: "Old"}))
+    await user.get("public").next("media").next("copy").put({meta: "x"})
 
-    await removeBookmark(user, key, guid)
-    await removeBookmark(user, key, oldGuid)
-    entries = await user.get("public").next("bookmarks")
-    expect(await readBookmarks(entries, key)).toEqual({})
+    await convertBookmarks(user, host, await bookmarks(), key)
+
+    const entries = await bookmarks()
+    expect(entries["hidden-id"]).toBe(null)
+    const converted = readBookmarks(entries)
+    expect(converted["enc-guid"].title).toBe("Secret")
+    expect(converted["json-guid"].title).toBe("Old")
+    expect(await user.get("public").next("media")).toBe(null)
+
+    await removeBookmark(user, "enc-guid")
+    await removeBookmark(user, "json-guid")
   })
 
   it("finds the media a shown item uses, by type", () => {
@@ -180,40 +229,5 @@ describe("userData", () => {
       image: ["photo"],
       audioVideo: ["episode"],
     })
-  })
-
-  it("copies the host's media for a bookmark, encrypted", async () => {
-    // The test user stores media the same way the host does.
-    const host = user.is.pub
-    const id = "media-id"
-    await user.get("media").next(id).next("chunks").next(0).put({data: "AAAA"})
-    await user.get("media").next(id).next("chunks").next(1).put({data: "BBBB"})
-    const meta = {mimeType: "image/webp", size: 6, chunkCount: 2}
-    await user.get("media").next(id).next("meta").put(meta)
-
-    expect(await copyMedia(user, host, key, id)).toBe(true)
-
-    const copyId = await mediaCopyId(key, id)
-    expect(copyId).not.toBe(id)
-    const copy = await user.get("public").next("media").next(copyId)
-    expect(JSON.stringify(copy)).not.toContain("AAAA")
-    expect(JSON.stringify(copy)).not.toContain("image/webp")
-    expect(await SEA.decrypt(copy.meta, key)).toEqual(meta)
-    const chunks = []
-    for (const chunk of chunkData(copy.chunks)) {
-      chunks.push(await SEA.decrypt(chunk, key))
-    }
-    expect(chunks).toEqual(["AAAA", "BBBB"])
-
-    await removeMediaCopy(user, key, id)
-    const removed = await user.get("public").next("media").next(copyId)
-    expect(removed?.meta?.ct ?? null).toBe(null)
-    expect(chunkData(removed?.chunks).some(chunk => chunk?.ct)).toBe(false)
-  })
-
-  it("doesn't copy media the host hasn't stored", async () => {
-    const host = user.is.pub
-    await user.get("media").next("failed-id").next("meta").put({failed: true})
-    expect(await copyMedia(user, host, key, "failed-id")).toBe(false)
   })
 })

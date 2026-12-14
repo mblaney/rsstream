@@ -20,17 +20,41 @@ function setFailed(id, isFailed) {
   for (const listener of listeners) listener()
 }
 
-// Reads media's meta and then each chunk, and returns false when it went
-// offline before finishing. Media that isn't stored yet is left for its
-// player, which listens for it.
-async function read(user, host, id) {
-  const media = () => user.get([host, "media"]).next(id)
-  const meta = await media().next("meta")
-  if (!meta?.mimeType) return navigator.onLine
+// Reads a file 1MB at a time, so it isn't all held in memory.
+const RANGE = 1024 * 1024
 
-  for (let idx = 0; idx < meta.chunkCount; idx++) {
-    const chunk = await media().next("chunks").next(idx)
-    if (chunk?.data) continue
+// Reads media's file so holster stores it, and returns false when it went
+// offline before finishing. Media that isn't stored yet is left for its
+// player, which listens for it, and media that's already stored is skipped.
+async function read(user, host, id) {
+  const progress = await user
+    .get([host, "media"])
+    .next(id)
+    .next("meta")
+    .next("blob")
+    .progress()
+  if (progress === null) return navigator.onLine
+
+  if (progress === 100) {
+    setFailed(id, false)
+    return true
+  }
+
+  const blob = await user
+    .get([host, "media"])
+    .next(id)
+    .next("meta")
+    .next("blob")
+  // A missing size reads as a failed first range.
+  const size = blob?.size ?? 1
+  for (let start = 0; start < size; start += RANGE) {
+    const bytes = await user
+      .get([host, "media"])
+      .next(id)
+      .next("meta")
+      .next("blob")
+      .read(start, Math.min(start + RANGE, size))
+    if (bytes) continue
     if (!navigator.onLine) return false
 
     setFailed(id, true)

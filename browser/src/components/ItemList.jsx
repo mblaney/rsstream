@@ -514,7 +514,6 @@ const ItemList = ({
               isBookmarked={bookmarkItems ? i.guid in bookmarkItems : false}
               isBookmarkGroup={!!group?.bookmarks}
               bookmarkGroup={bookmarkGroup}
-              bookmarkItems={bookmarkItems}
               user={user}
               host={host}
               dataKey={dataKey}

@@ -53,6 +53,23 @@ describe("ZoomableImage", () => {
     expect(await screen.findByRole("dialog")).toBeTruthy()
   })
 
+  it("closes when the pinch that opened it ends smaller", async () => {
+    render(<ZoomableImage src="photo.png" alt="A photo" />)
+    const image = screen.getByRole("img")
+    const touches = gap => [
+      {clientX: 100 - gap, clientY: 100},
+      {clientX: 100 + gap, clientY: 100},
+    ]
+
+    fireEvent.touchStart(image, {touches: touches(50)})
+    await screen.findByRole("dialog")
+    fireEvent.touchMove(image, {touches: touches(80)})
+    fireEvent.touchMove(image, {touches: touches(30)})
+    fireEvent.touchEnd(image, {touches: []})
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  })
+
   it("closes when tapped outside the image, or with the back gesture", async () => {
     render(<ZoomableImage src="photo.png" alt="A photo" />)
 

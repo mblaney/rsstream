@@ -15,6 +15,7 @@ import {
   UpdatePassword,
   useAccountSync,
   useDataKey,
+  useServeMedia,
   baseStyleOverrides,
 } from "@mblaney/holster-browser"
 import Display from "./components/Display"
@@ -25,8 +26,12 @@ import AppSettings from "./components/AppSettings"
 import {PlayerProvider} from "./components/PinnedPlayer.jsx"
 import {logEvent} from "./utils/debugEvents"
 import {preloadItems} from "./utils/preloadMedia.js"
-import {useSyncStatus} from "./utils/useSyncStatus.js"
-import {readBookmarks, readFeeds, removeFeed} from "./utils/userData.js"
+import {
+  convertBookmarks,
+  readBookmarks,
+  readFeeds,
+  removeFeed,
+} from "./utils/userData.js"
 
 // If on localhost assume Holster is directly available and use the default
 // settings, otherwise assume a secure connection is required.
@@ -172,16 +177,12 @@ const App = () => {
     }
   }, [host])
 
-  const syncStatus = useSyncStatus(user, host)
-  const statusAppBar = useMemo(
-    () => ({...appBar, status: syncStatus}),
-    [syncStatus],
-  )
-
   // Listen to account updates
   const accountsReady = useAccountSync(holster, user, host, code)
   // Encrypts the user's own data, see utils/userData.js.
   const dataKey = useDataKey(holster, user, host, code)
+  // Answers the service worker's requests for media, see service-worker.js.
+  useServeMedia(holster)
 
   // Listen to feeds setup
   useEffect(() => {
@@ -559,24 +560,28 @@ const App = () => {
   }, [host, loggedIn])
 
   useEffect(() => {
-    if (!loggedIn || !dataKey) return
+    if (!loggedIn || !dataKey || !host) return
 
-    // Decrypting is async, so only the latest update is applied.
-    let latestUpdate = 0
+    // Converting writes the bookmarks again, which calls the handler, so it
+    // only runs once at a time.
+    let converting = false
     const handler = async items => {
       if (!items) return
 
-      const update = ++latestUpdate
-      const bookmarks = await readBookmarks(items, dataKey)
-      if (update === latestUpdate) setBookmarkItems(bookmarks)
+      setBookmarkItems(readBookmarks(items))
+      if (converting) return
+
+      converting = true
+      await convertBookmarks(user, host, items, dataKey).catch(console.error)
+      converting = false
     }
-    // Nested since each bookmark is an encrypted child node.
+    // Nested since each bookmark has a media node.
     user.get("public").next("bookmarks").on(handler, true, {nested: true})
 
     return () => {
       user.get("public").next("bookmarks").off(handler)
     }
-  }, [loggedIn, dataKey])
+  }, [loggedIn, dataKey, host])
 
   // Directly fetch a specific day for all given feed URLs. Used to pre-load
   // the day containing group.latest when a group's data arrives from Holster,
@@ -627,7 +632,7 @@ const App = () => {
                     loggedIn={!!user.is}
                     mode={mode}
                     setMode={setMode}
-                    appBar={statusAppBar}
+                    appBar={appBar}
                   >
                     <Signup user={user} />
                   </FormLayout>
@@ -640,7 +645,7 @@ const App = () => {
                     loggedIn={!!user.is}
                     mode={mode}
                     setMode={setMode}
-                    appBar={statusAppBar}
+                    appBar={appBar}
                   >
                     <Register user={user} />
                   </FormLayout>
@@ -653,7 +658,7 @@ const App = () => {
                     loggedIn={!!user.is}
                     mode={mode}
                     setMode={setMode}
-                    appBar={statusAppBar}
+                    appBar={appBar}
                   >
                     <Login user={user} host={host} />
                   </FormLayout>
@@ -666,7 +671,7 @@ const App = () => {
                     loggedIn={!!user.is}
                     mode={mode}
                     setMode={setMode}
-                    appBar={statusAppBar}
+                    appBar={appBar}
                   >
                     <ValidateEmail
                       code={params.get("code")}
@@ -682,7 +687,7 @@ const App = () => {
                     loggedIn={!!user.is}
                     mode={mode}
                     setMode={setMode}
-                    appBar={statusAppBar}
+                    appBar={appBar}
                   >
                     <ResetPassword loggedIn={!!user.is} />
                   </FormLayout>
@@ -695,7 +700,7 @@ const App = () => {
                     loggedIn={!!user.is}
                     mode={mode}
                     setMode={setMode}
-                    appBar={statusAppBar}
+                    appBar={appBar}
                   >
                     <UpdatePassword
                       user={user}
@@ -717,7 +722,7 @@ const App = () => {
                       code={code}
                       mode={mode}
                       setMode={setMode}
-                      appBar={statusAppBar}
+                      appBar={appBar}
                     />
                   ) : (
                     <Navigate to="/login" />
@@ -731,7 +736,7 @@ const App = () => {
                     loggedIn={user.is}
                     mode={mode}
                     setMode={setMode}
-                    appBar={statusAppBar}
+                    appBar={appBar}
                   />
                 }
               />
@@ -746,7 +751,7 @@ const App = () => {
                       dataKey={dataKey}
                       mode={mode}
                       setMode={setMode}
-                      appBar={statusAppBar}
+                      appBar={appBar}
                       feeds={feeds}
                       feedsLoaded={feedsLoaded}
                       debugMode={debugMode}

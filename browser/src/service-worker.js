@@ -2,7 +2,12 @@ import {clientsClaim} from "workbox-core"
 import {precacheAndRoute, createHandlerBoundToURL} from "workbox-precaching"
 import {registerRoute} from "workbox-routing"
 import {imageCache, googleFontsCache} from "workbox-recipes"
+import {serveMedia} from "@mblaney/holster-browser/src/serveMedia.js"
 
+// Before Workbox's handlers, so the image cache doesn't take media requests.
+serveMedia()
+// A new worker takes over open pages straight away.
+self.skipWaiting()
 clientsClaim()
 precacheAndRoute(self.__WB_MANIFEST)
 
@@ -30,14 +35,6 @@ registerRoute(
   },
   createHandlerBoundToURL("/index.html"),
 )
-
-// This allows the web app to trigger skipWaiting via
-// registration.waiting.postMessage({type: 'SKIP_WAITING'})
-self.addEventListener("message", event => {
-  if (event.data && event.data.type === "SKIP_WAITING") {
-    self.skipWaiting()
-  }
-})
 
 // Any other custom service worker logic can go here.
 imageCache({maxAgeSeconds: 14 * 24 * 60 * 60, maxEntries: 5000})

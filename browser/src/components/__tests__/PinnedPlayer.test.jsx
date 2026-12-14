@@ -24,17 +24,10 @@ function createMockUser(media, tracks = {}) {
     }
     return {
       next: id => ({
-        next: key =>
-          key === "chunks"
-            ? {
-                next: idx => ({
-                  then: resolve => resolve(media[id]?.chunks?.[idx] ?? null),
-                }),
-              }
-            : {
-                on: (cb, get) => get && cb(media[id]?.meta ?? null),
-                off: () => {},
-              },
+        next: () => ({
+          on: (cb, get) => get && cb(media[id]?.meta ?? null),
+          off: () => {},
+        }),
       }),
     }
   }
@@ -42,8 +35,7 @@ function createMockUser(media, tracks = {}) {
 }
 
 const stored = {
-  meta: {mimeType: "audio/mpeg", chunkCount: 1},
-  chunks: {0: {data: btoa("audio")}},
+  meta: {mimeType: "audio/mpeg", blob: {"#": "&" + "a".repeat(43)}},
 }
 
 function App({user, kind = "audio", showItem = true, dataKey = key}) {

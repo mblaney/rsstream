@@ -1,4 +1,4 @@
-import {useState} from "react"
+import {useEffect, useState} from "react"
 import parse, {attributesToProps} from "html-react-parser"
 import {red} from "@mui/material/colors"
 import Avatar from "@mui/material/Avatar"
@@ -19,11 +19,10 @@ import {urlAvatar} from "../utils/avatar.js"
 import {formatDate, decodeEntities} from "../utils/format.js"
 import {buildHighlighter, highlightText} from "../utils/highlight.jsx"
 import {
-  copyMedia,
   groupData,
   itemMediaIds,
-  removeMediaCopy,
   saveBookmark,
+  saveBookmarkMedia,
   removeBookmark as deleteBookmark,
 } from "../utils/userData.js"
 
@@ -60,7 +59,6 @@ const Item = ({
   isBookmarked,
   isBookmarkGroup,
   bookmarkGroup,
-  bookmarkItems,
   user,
   host,
   dataKey,
@@ -82,9 +80,22 @@ const Item = ({
   // Highlights the search, or the app bar's text as it's typed.
   const query = searchQuery || filter
   const highlight = buildHighlighter(query)
-  // Bookmarks use their own copies of the host's media when the host doesn't
-  // have it.
-  const mediaKey = isBookmarkGroup ? dataKey : undefined
+  // Bookmarks use the meta they saved, so their media stays after the host
+  // removes it.
+  const savedMedia = isBookmarkGroup ? (item.media ?? {}) : undefined
+  // Media the host stored after the item was bookmarked is saved when shown.
+  useEffect(() => {
+    if (!isBookmarkGroup || !host) return
+
+    const save = async id => {
+      const meta = await user.get([host, "media"]).next(id).next("meta")
+      if (meta?.blob) await saveBookmarkMedia(user, item.guid, id, meta)
+    }
+    for (const id of Object.values(itemMediaIds(item)).flat()) {
+      if (!item.media?.[id]) save(id).catch(console.error)
+    }
+  }, [user, host, item, isBookmarkGroup])
+
   const parseOptions = {
     replace: node => {
       if (node.name === "img" && node.attribs["data-media-id"]) {
@@ -96,7 +107,7 @@ const Item = ({
             alt={node.attribs.alt}
             width={node.attribs.width}
             height={node.attribs.height}
-            dataKey={mediaKey}
+            saved={savedMedia?.[node.attribs["data-media-id"]]}
           />
         )
       }
@@ -121,7 +132,7 @@ const Item = ({
             kind={node.name}
             posterId={node.attribs["data-poster-id"]}
             dataKey={dataKey}
-            bookmark={isBookmarkGroup}
+            savedMedia={savedMedia}
             info={playerInfo}
             itemKey={item.key}
           />
@@ -159,7 +170,7 @@ const Item = ({
       feedImage: item.feedImage,
       url: item.url,
     }
-    await saveBookmark(user, dataKey, data).catch(console.error)
+    await saveBookmark(user, host, data).catch(console.error)
     const groupStats = {
       bookmarks: true,
       latest: now,
@@ -183,29 +194,10 @@ const Item = ({
         .put(group, true)
         .catch(console.error)
     }
-
-    // Media the host hasn't stored yet is copied when the bookmark is shown.
-    for (const id of Object.values(itemMediaIds(data)).flat()) {
-      await copyMedia(user, host, dataKey, id).catch(console.error)
-    }
   }
 
   const removeBookmark = async () => {
-    if (!dataKey) return
-
-    await deleteBookmark(user, dataKey, item.guid).catch(console.error)
-    // Copies are kept while other bookmarks use the same media.
-    const used = new Set()
-    for (const other of Object.values(bookmarkItems ?? {})) {
-      if (other?.guid === item.guid) continue
-
-      for (const id of Object.values(itemMediaIds(other)).flat()) used.add(id)
-    }
-    for (const id of Object.values(itemMediaIds(item)).flat()) {
-      if (used.has(id)) continue
-
-      await removeMediaCopy(user, dataKey, id).catch(console.error)
-    }
+    await deleteBookmark(user, item.guid).catch(console.error)
   }
 
   return (
@@ -323,7 +315,7 @@ const Item = ({
                 host={host}
                 id={p.id}
                 alt={p.alt}
-                dataKey={mediaKey}
+                saved={savedMedia?.[p.id]}
               />
             ) : (
               <ZoomableImage key={p.link} src={p.link} alt={p.alt} />
@@ -340,7 +332,7 @@ const Item = ({
                 id={source}
                 kind={kind}
                 dataKey={dataKey}
-                bookmark={isBookmarkGroup}
+                savedMedia={savedMedia}
                 info={playerInfo}
                 itemKey={item.key}
               />

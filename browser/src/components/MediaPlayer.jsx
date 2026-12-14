@@ -1,11 +1,11 @@
 import {useEffect, useState} from "react"
 import Box from "@mui/material/Box"
 import Button from "@mui/material/Button"
+import LinearProgress from "@mui/material/LinearProgress"
 import Typography from "@mui/material/Typography"
 import PictureInPictureAltIcon from "@mui/icons-material/PictureInPictureAlt"
 import PlayArrowIcon from "@mui/icons-material/PlayArrow"
 import MediaImage from "./MediaImage.jsx"
-import MediaProgress from "./MediaProgress.jsx"
 import PlaybackControls from "./PlaybackControls.jsx"
 import {usePlayer} from "./PinnedPlayer.jsx"
 import {useMediaMeta, useMediaUrl} from "../utils/useMediaUrl.js"
@@ -15,17 +15,8 @@ import {readTrack} from "../utils/userData.js"
 
 // Plays media in the item, used for video, and for audio when there's no
 // pinned player.
-const InlineMedia = ({
-  user,
-  host,
-  id,
-  kind,
-  dataKey,
-  bookmark,
-  track,
-  info,
-}) => {
-  const media = useMediaUrl(user, host, id, bookmark ? dataKey : undefined)
+const InlineMedia = ({user, host, id, kind, saved, dataKey, track, info}) => {
+  const media = useMediaUrl(user, host, id, saved)
   const playback = usePlayback({user, dataKey, id, track, info})
 
   if (media.status === "failed") {
@@ -36,7 +27,7 @@ const InlineMedia = ({
     )
   }
   if (media.status === "loading") {
-    return <MediaProgress kind={kind} percent={media.percent} sx={{py: 1}} />
+    return <LinearProgress aria-label={`Loading ${kind}`} sx={{my: 1}} />
   }
 
   const pictureInPicture =
@@ -84,8 +75,8 @@ const InlineMedia = ({
 // plays in the pinned player when there is one, so it keeps playing while
 // other items are read, and video plays in the item. A video shows its poster
 // until it plays. info is the title, artist and artwork shown in the
-// operating system's media controls. Set bookmark when it's in a bookmark,
-// which also has its own copy.
+// operating system's media controls. A bookmark passes savedMedia, its saved
+// meta by media id.
 const MediaPlayer = ({
   user,
   host,
@@ -93,14 +84,16 @@ const MediaPlayer = ({
   kind,
   posterId,
   dataKey,
-  bookmark,
+  savedMedia,
   info,
   itemKey,
 }) => {
   const player = usePlayer()
   const [playing, setPlaying] = useState(false)
   const [track, setTrack] = useState(null)
-  const meta = useMediaMeta(user, host, id)
+  const saved = savedMedia?.[id]
+  const hostMeta = useMediaMeta(user, host, saved ? null : id)
+  const meta = saved ?? hostMeta
   const preloadFailed = usePreloadFailed(id)
   const pinned = kind === "audio" && player
 
@@ -123,8 +116,8 @@ const MediaPlayer = ({
         host={host}
         id={id}
         kind={kind}
+        saved={saved}
         dataKey={dataKey}
-        bookmark={bookmark}
         track={track}
         info={info ?? {}}
       />
@@ -138,15 +131,14 @@ const MediaPlayer = ({
     )
   }
 
-  // A bookmark can play its own copy when the host's isn't there.
-  if (!bookmark && meta === null) {
+  if (meta === null) {
     return (
       <Typography variant="body2" color="text.secondary">
         This {kind} is still being stored.
       </Typography>
     )
   }
-  if (!bookmark && meta && !meta.mimeType) {
+  if (meta && !meta.blob) {
     return (
       <Typography variant="body2" color="text.secondary">
         This {kind} isn't available.
@@ -162,7 +154,7 @@ const MediaPlayer = ({
       ? `Resume from ${formatTime(track.time)}`
       : `Play ${kind}`
   const play = () => {
-    if (pinned) player.play({id, info: info ?? {}, bookmark, itemKey})
+    if (pinned) player.play({id, info: info ?? {}, saved, itemKey})
     else setPlaying(true)
   }
   return (
@@ -173,10 +165,10 @@ const MediaPlayer = ({
           host={host}
           id={posterId}
           alt=""
-          dataKey={bookmark ? dataKey : undefined}
+          saved={savedMedia?.[posterId]}
         />
       )}
-      {preloadFailed && !bookmark && (
+      {preloadFailed && (
         <Typography variant="body2" color="text.secondary">
           This {kind} couldn't be loaded.
         </Typography>

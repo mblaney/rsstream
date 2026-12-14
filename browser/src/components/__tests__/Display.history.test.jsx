@@ -35,6 +35,7 @@ describe("Display history", () => {
         dataKey={{epriv: "test-data-key"}}
         mode="light"
         setMode={vi.fn()}
+        appBar={{icon: () => null}}
         feeds={{}}
         requestMoreHistory={vi.fn()}
         historyDayLoaded={0}
@@ -64,6 +65,20 @@ describe("Display history", () => {
     expect(inGroup()).toBe(true)
 
     // Going back again leaves the group.
+    await back()
+    expect(inGroup()).toBe(false)
+
+    // Going home removes the group's entry, so going back from the next
+    // group still leaves it.
+    fireEvent.click(screen.getByText(name))
+    await waitFor(() => expect(inGroup()).toBe(true))
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText("home"))
+      await new Promise(resolve => setTimeout(resolve, 100))
+    })
+    expect(inGroup()).toBe(false)
+    fireEvent.click(screen.getByText(name))
+    await waitFor(() => expect(inGroup()).toBe(true))
     await back()
     expect(inGroup()).toBe(false)
     unmount()

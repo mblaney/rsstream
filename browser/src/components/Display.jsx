@@ -18,7 +18,14 @@ import ItemList from "./ItemList"
 const INACTIVE_PERIOD = 2592000000
 // The history state for each of Display's views, such as an open group, so
 // going back to one of them from something above it stays on that view.
+// There's only one such entry, so going back from any view shows the group
+// list.
 const VIEW = {view: true}
+
+const pushView = () => {
+  if (window.history.state?.view) window.history.replaceState(VIEW, "")
+  else window.history.pushState(VIEW, "")
+}
 
 const Display = ({
   user,
@@ -82,7 +89,7 @@ const Display = ({
     setAddFeed(false)
     setGroup(null)
     setMessage("")
-    window.history.pushState(VIEW, "")
+    pushView()
   }
 
   const editGroup = groupId => {
@@ -92,7 +99,7 @@ const Display = ({
     setAddFeed(false)
     setGroup(null)
     setMessage("")
-    window.history.pushState(VIEW, "")
+    pushView()
   }
 
   const createFeed = () => {
@@ -102,19 +109,25 @@ const Display = ({
     setAddFeed(true)
     setGroup(null)
     setMessage("")
-    window.history.pushState(VIEW, "")
+    pushView()
   }
 
   const showGroup = g => {
     setGroup(g)
     setSearchQuery("")
-    window.history.pushState(VIEW, "")
+    pushView()
   }
 
   const showGroupList = useCallback(
     reset => {
       if (reset) {
         window.location = "/"
+        return
+      }
+
+      // Removes the view's entry, and popstate then shows the group list.
+      if (window.history.state?.view) {
+        window.history.back()
         return
       }
 
@@ -159,6 +172,9 @@ const Display = ({
   // Going back to one of their entries, such as from the image viewer, stays
   // where it is.
   useEffect(() => {
+    // Display starts on the group list, so a reload leaves no view's entry.
+    if (window.history.state?.view) window.history.replaceState(null, "")
+
     const handler = event => {
       if (event.state?.view) return
 

@@ -3,6 +3,8 @@
 
 # storage
 /radata
+/radata-blobs
+/.media-blobs.tmp
 /.hash_cache.json
 /.media.json
 /.media.json.tmp

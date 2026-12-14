@@ -13,6 +13,8 @@ export const ImageViewer = ({src, alt, rect, transformRef, onClose}) => {
   const pushed = useRef(false)
   // Set by a pan or pinch, so the tap that ends one doesn't close the viewer.
   const moved = useRef(false)
+  // The scale when the current pinch started.
+  const pinchScale = useRef(1)
   const imageRef = useRef(null)
 
   useEffect(() => {
@@ -65,8 +67,15 @@ export const ImageViewer = ({src, alt, rect, transformRef, onClose}) => {
         onPanning={() => {
           moved.current = true
         }}
-        onPinching={() => {
+        onPinchStart={ref => {
+          pinchScale.current = ref.state.scale
+        }}
+        onPinch={() => {
           moved.current = true
+        }}
+        // A pinch that ends smaller than it started closes the viewer.
+        onPinchStop={ref => {
+          if (ref.state.scale < pinchScale.current) close()
         }}
       >
         <TransformComponent
@@ -145,10 +154,8 @@ export const ZoomableImage = ({src, alt, ...props}) => {
           // between the fingers.
           if (!pinch.current || event.touches.length !== 2) return
 
-          const scale = Math.max(
-            1,
-            distance(event.touches) / pinch.current.distance,
-          )
+          pinch.current.scale = distance(event.touches) / pinch.current.distance
+          const scale = Math.max(1, pinch.current.scale)
           const now = middle(event.touches)
           const start = pinch.current.middle
           transformRef.current?.setTransform(
@@ -159,6 +166,9 @@ export const ZoomableImage = ({src, alt, ...props}) => {
           )
         }}
         onTouchEnd={() => {
+          // Like a pinch in the viewer, it closes if it ends smaller than it
+          // started.
+          if (pinch.current?.scale < 1) window.history.back()
           pinch.current = null
         }}
       />

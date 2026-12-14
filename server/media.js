@@ -1,5 +1,5 @@
 import crypto from "crypto"
-import {createWriteStream} from "fs"
+import {createWriteStream, openAsBlob} from "fs"
 import fs from "fs/promises"
 import {once} from "events"
 import path from "path"
@@ -10,15 +10,9 @@ import {jsonFile, readJsonFile} from "./jsonFile.js"
 // The server has one core, so media is processed one at a time.
 sharp.concurrency(1)
 
-// Bytes per chunk, which base64 makes 200KB, well under holster's message
-// size limit.
-const CHUNK_BYTES = 150 * 1024
 const MAX_BYTES = {image: 20 * 1024 * 1024, audioVideo: 300 * 1024 * 1024}
 // A download is stopped after this long without receiving any data.
 const IDLE_TIMEOUT = 60000
-// Audio and video are stored at this many bytes a second, so that holster can
-// free memory as fast as their chunks arrive.
-const AUDIO_VIDEO_RATE = 3 * 1024 * 1024
 // Minutes to wait before each retry.
 const RETRY_DELAYS = [5, 10, 20, 40, 120].map(minutes => minutes * 60000)
 
@@ -198,6 +192,9 @@ async function deleteMedia(user, ids) {
   await save()
 
   for (const id of remove) {
+    // The blob's rel is removed itself, since removing the node above it
+    // leaves the rel counted and the relay would keep the file.
+    await user.get("media").next(id).next("meta").put({blob: null})
     await user.get("media").next(id).put(null)
   }
 }
@@ -277,11 +274,11 @@ async function processMedia(user, id, src, type) {
   const file = path.join(downloads, id)
   try {
     const download = await fetchMedia(src, type, file)
-    const meta =
+    const size =
       type === "image"
         ? await storeImage(user, id, file)
         : await storeFile(user, id, file, download)
-    const kb = Math.round(meta.size / 1024)
+    const kb = Math.round(size / 1024)
     console.log(`[MEDIA] Stored ${src} (${kb}KB)`)
     await done(user, id, type)
   } catch (err) {
@@ -362,28 +359,8 @@ async function fetchMedia(src, type, file) {
   }
 }
 
-// Writes data to media/<id>/chunks/<idx> and then media/<id>/meta, the layout
-// haza uses. meta is written last so that it marks the media complete.
-// readChunk returns the bytes for an index, and rate limits the bytes stored
-// a second when it's given.
-async function storeChunks(user, id, size, readChunk, meta, rate) {
-  const chunkCount = Math.max(1, Math.ceil(size / CHUNK_BYTES))
-  const start = Date.now()
-  for (let idx = 0; idx < chunkCount; idx++) {
-    const data = (await readChunk(idx)).toString("base64")
-    await user.get("media").next(id).next("chunks").next(idx).put({data})
-    if (!rate) continue
-
-    const wait = start + ((idx + 1) * CHUNK_BYTES * 1000) / rate - Date.now()
-    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
-  }
-  meta = {...meta, size, chunkCount}
-  await user.get("media").next(id).next("meta").put(meta)
-  return meta
-}
-
 // Resizes an image to fit within 800px as WebP and stores it, including its
-// size so a placeholder can match it.
+// size so a placeholder can match it. Returns its size in bytes.
 async function storeImage(user, id, file) {
   let image
   try {
@@ -402,26 +379,19 @@ async function storeImage(user, id, file) {
   }
 
   const {data, info} = image
-  const readChunk = idx =>
-    data.subarray(idx * CHUNK_BYTES, (idx + 1) * CHUNK_BYTES)
-  const meta = {mimeType: "image/webp", width: info.width, height: info.height}
-  return storeChunks(user, id, data.length, readChunk, meta)
+  await user.get("media").next(id).next("meta").put({
+    mimeType: "image/webp",
+    width: info.width,
+    height: info.height,
+    blob: data,
+  })
+  return data.length
 }
 
-// Stores audio or video as it was downloaded, reading one chunk at a time.
+// Stores audio or video as it was downloaded. The file is read a piece at a
+// time as it's stored, so it isn't held in memory.
 async function storeFile(user, id, file, {mimeType, size}) {
-  const handle = await fs.open(file)
-  try {
-    const readChunk = async idx => {
-      const buffer = Buffer.alloc(
-        Math.min(CHUNK_BYTES, size - idx * CHUNK_BYTES),
-      )
-      await handle.read(buffer, 0, buffer.length, idx * CHUNK_BYTES)
-      return buffer
-    }
-    const meta = {mimeType}
-    return await storeChunks(user, id, size, readChunk, meta, AUDIO_VIDEO_RATE)
-  } finally {
-    await handle.close()
-  }
+  const blob = await openAsBlob(file)
+  await user.get("media").next(id).next("meta").put({mimeType, blob})
+  return size
 }

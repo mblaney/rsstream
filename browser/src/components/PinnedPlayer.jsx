@@ -1,11 +1,11 @@
 import {createContext, useContext, useEffect, useState} from "react"
 import Box from "@mui/material/Box"
 import IconButton from "@mui/material/IconButton"
+import LinearProgress from "@mui/material/LinearProgress"
 import Link from "@mui/material/Link"
 import Paper from "@mui/material/Paper"
 import Typography from "@mui/material/Typography"
 import CloseIcon from "@mui/icons-material/Close"
-import MediaProgress from "./MediaProgress.jsx"
 import PlaybackControls from "./PlaybackControls.jsx"
 import {useMediaUrl} from "../utils/useMediaUrl.js"
 import {usePlayback} from "../utils/usePlayback.js"
@@ -42,12 +42,7 @@ const PinnedBar = ({user, host, dataKey, media, setPaused, close}) => {
   // the audio starts from where the reader got up to. After a reload the key
   // arrives after the player is shown.
   const [track, setTrack] = useState(undefined)
-  const loaded = useMediaUrl(
-    user,
-    host,
-    media.id,
-    media.bookmark ? dataKey : undefined,
-  )
+  const loaded = useMediaUrl(user, host, media.id, media.saved)
   const playback = usePlayback({
     user,
     dataKey,
@@ -125,7 +120,7 @@ const PinnedBar = ({user, host, dataKey, media, setPaused, close}) => {
       )}
       {(loaded.status === "loading" || track === undefined) &&
         loaded.status !== "failed" && (
-          <MediaProgress kind="audio" percent={loaded.percent} sx={{my: 1}} />
+          <LinearProgress aria-label="Loading audio" sx={{my: 1}} />
         )}
       {ready && (
         <audio
@@ -151,7 +146,7 @@ const PinnedBar = ({user, host, dataKey, media, setPaused, close}) => {
 
 // Holds the audio that's playing, shown in a bar pinned to the bottom of the
 // page so it keeps playing while other items are read. Items start it with
-// play({id, info, bookmark, itemKey}).
+// play({id, info, saved, itemKey}), where saved is a bookmark's meta.
 export const PlayerProvider = ({user, host, dataKey, children}) => {
   const [media, setMedia] = useState(restore)
   const [paused, setPaused] = useState(true)

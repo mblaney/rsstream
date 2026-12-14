@@ -20,10 +20,9 @@ function displaySize(stored, width, height) {
 }
 
 // An image stored by the host, with a placeholder until it's ready that's the
-// same size when it's known. Pass dataKey for a bookmark, which also has its
-// own copy.
-const MediaImage = ({user, host, id, alt, width, height, dataKey}) => {
-  const media = useMediaUrl(user, host, id, dataKey)
+// same size when it's known. A bookmark passes its saved meta.
+const MediaImage = ({user, host, id, alt, width, height, saved}) => {
+  const media = useMediaUrl(user, host, id, saved)
   const size = displaySize(media, width, height)
 
   if (media.status === "failed") {
