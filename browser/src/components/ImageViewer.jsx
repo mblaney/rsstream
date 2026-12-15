@@ -5,7 +5,8 @@ import {TransformComponent, TransformWrapper} from "react-zoom-pan-pinch"
 // Shows an image over the page at rect, where it is on the page, and pinching,
 // panning and double tapping zoom just the image rather than the page. Tapping
 // outside the image closes it, as does the back gesture, so it adds an entry
-// to the history while it's open. transformRef controls its zoom.
+// to the history while it's open. transformRef controls its zoom. With a mouse
+// it's shown like a lightbox instead.
 export const ImageViewer = ({src, alt, rect, transformRef, onClose}) => {
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
@@ -29,6 +30,36 @@ export const ImageViewer = ({src, alt, rect, transformRef, onClose}) => {
 
   // Going back removes the history entry, and closes the viewer.
   const close = () => window.history.back()
+
+  // With a mouse it's shown as large as fits, and a click anywhere closes it.
+  if (window.matchMedia?.("(pointer: fine)").matches) {
+    return (
+      <Dialog
+        open
+        fullScreen
+        onClose={close}
+        aria-label={alt || "Image"}
+        PaperProps={{
+          sx: {
+            bgcolor: "transparent",
+            backgroundImage: "none",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            cursor: "zoom-out",
+          },
+          onClick: close,
+        }}
+        slotProps={{backdrop: {sx: {bgcolor: "rgba(0, 0, 0, 0.6)"}}}}
+      >
+        <img
+          src={src}
+          alt={alt}
+          style={{maxWidth: "95vw", maxHeight: "95vh", objectFit: "contain"}}
+        />
+      </Dialog>
+    )
+  }
 
   return (
     <Dialog

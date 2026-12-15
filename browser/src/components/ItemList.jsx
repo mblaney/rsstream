@@ -143,7 +143,7 @@ const ItemList = ({
       })
       if (e[0].isIntersecting) {
         // Preemptively request the next historical day whenever scrolling back
-        requestMoreHistory()
+        requestMoreHistory(group?.feeds)
 
         // Get next batch of older items
         const olderItems = searchQuery
@@ -164,12 +164,11 @@ const ItemList = ({
           oldestTimestampRef.current =
             olderItems[olderItems.length - 1].timestamp
           // Setup observer for next scroll back
-          const timeoutId = setTimeout(() => {
+          setTimeout(() => {
             if (isMountedRef.current) {
               setupLoadMoreObserver()
             }
           }, 500)
-          return () => clearTimeout(timeoutId)
         } else if (isMountedRef.current) {
           if (maxHistoryReachedRef.current) {
             setLoading(false)
@@ -233,7 +232,7 @@ const ItemList = ({
             : "No more items available",
         )
       } else {
-        requestMoreHistory()
+        requestMoreHistory(group?.feeds)
       }
       return
     }
@@ -268,7 +267,7 @@ const ItemList = ({
       setLoading(false)
       setMessage("No more items available")
     } else {
-      requestMoreHistory()
+      requestMoreHistory(group?.feeds)
     }
   }, [
     historyDayLoaded,
@@ -328,7 +327,7 @@ const ItemList = ({
         if (isMountedRef.current) setupLoadMoreObserver()
       }, 100)
     } else {
-      requestMoreHistory()
+      requestMoreHistory(group?.feeds)
       needsMoreItemsRef.current = true
       if (isMountedRef.current) setLoading(true)
     }
@@ -371,6 +370,9 @@ const ItemList = ({
 
     if (group.bookmarks) return
 
+    // Loads the group's next day, so scrolling back has it ready, and sets
+    // the feeds maxHistoryReached is for.
+    requestMoreHistory(group.feeds)
     if (isMountedRef.current) setLoading(true)
 
     const from = Date.now()
@@ -422,20 +424,15 @@ const ItemList = ({
       }
     }
 
-    if (maxHistoryReached) {
-      setLoading(false)
-      setMessage("No more items available")
-    } else {
-      requestMoreHistory()
-      needsMoreItemsRef.current = true
-    }
+    // maxHistoryReached is still for the previous feeds here, so the check
+    // after history loads says when there's nothing more.
+    needsMoreItemsRef.current = true
   }, [
     group,
     searchQuery,
     renderItems,
     setupLoadMoreObserver,
     setMessage,
-    maxHistoryReached,
     requestMoreHistory,
   ])
 
@@ -445,12 +442,21 @@ const ItemList = ({
   //      skips them even though they haven't been rendered yet.
   //   2. Items that arrive from itemHandler before the background loader has
   //      started (feedsLoaded not yet true) which historyDayLoaded can't catch.
+  // Once items are shown, older ones are left for scrolling back to load.
   useEffect(() => {
     if (searchQuery || !group) return
 
-    const latestItems = getGroupItems(group, feedsRef.current, Date.now(), 50)
+    const shown = itemsRef.current.all.length > 0
+    const latestItems = getGroupItems(
+      group,
+      feedsRef.current,
+      Date.now(),
+      shown ? 50 : 10,
+    )
     const unrendered = latestItems.filter(
-      item => !itemsRef.current.keys.includes(item.key),
+      item =>
+        !itemsRef.current.keys.includes(item.key) &&
+        (!shown || item.timestamp >= oldestTimestampRef.current),
     )
     if (unrendered.length === 0) return
 

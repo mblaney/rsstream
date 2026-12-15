@@ -90,9 +90,9 @@ const PinnedBar = ({user, host, dataKey, media, setPaused, close}) => {
         <Link
           component="button"
           onClick={showItem}
-          sx={{display: "block", minWidth: 0}}
+          sx={{display: "block", minWidth: 0, textAlign: "left"}}
         >
-          <Typography noWrap variant="body2" component="span">
+          <Typography noWrap variant="body2" component="span" display="block">
             {media.info?.title}
           </Typography>
         </Link>

@@ -315,9 +315,12 @@ const AddFeed = ({user, host, code, dataKey, debugMode}) => {
                               display: "flex",
                               alignItems: "center",
                               gap: 0.5,
+                              minWidth: 0,
                             }}
                           >
-                            <Typography variant="body2">{f.name}</Typography>
+                            <Typography variant="body2" sx={{minWidth: 0}}>
+                              {f.name}
+                            </Typography>
                             {f.added && (
                               <CheckCircleIcon
                                 fontSize="small"

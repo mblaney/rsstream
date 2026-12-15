@@ -16,6 +16,8 @@ function createMockUser(media, tracks = {}) {
         next: () => ({
           next: id => ({
             then: resolve => resolve(tracks[id] ?? null),
+            on: (cb, get) => get && cb(tracks[id] ?? null),
+            off: () => {},
             put: async value => {
               tracks[id] = value
               puts.push(value)

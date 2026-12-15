@@ -106,6 +106,8 @@ const App = () => {
   const [historyRound, setHistoryRound] = useState(0)
   const [historyDayLoaded, setHistoryDayLoaded] = useState(0)
   const [pendingHistoryRequest, setPendingHistoryRequest] = useState(true)
+  // The feeds history is loaded for, or null for all of them.
+  const [historyFeeds, setHistoryFeeds] = useState(null)
   const [feedsLoaded, setFeedsLoaded] = useState(false)
   const [hostFeedsProcessed, setHostFeedsProcessed] = useState(false)
   const [debugMode, setDebugMode] = useState(false)
@@ -244,8 +246,16 @@ const App = () => {
       }
 
       // Set up listeners for each of the feeds.
-      const settling = {count: 0}
       const settledUrls = new Set()
+      const settle = url => {
+        if (settledUrls.has(url)) return
+
+        settledUrls.add(url)
+        if (settledUrls.size === userFeedUrls.length) {
+          setFeedsLoaded(true)
+          logEvent("FEEDS_LOADED", {count: userFeedUrls.length})
+        }
+      }
       for (const url of userFeedUrls) {
         if (feedHandlers.has(url)) {
           continue // Already listening
@@ -273,15 +283,7 @@ const App = () => {
 
         // Listen for item updates for the current day
         const itemHandler = items => {
-          if (!settledUrls.has(url)) {
-            settledUrls.add(url)
-            settling.count++
-            if (settling.count === userFeedUrls.length) {
-              setFeedsLoaded(true)
-              logEvent("FEEDS_LOADED", {count: userFeedUrls.length})
-            }
-          }
-
+          settle(url)
           if (!items) return
 
           setFeeds(f => {
@@ -299,6 +301,9 @@ const App = () => {
 
         // The days the feed has items on, which history is loaded from.
         const dayHandler = days => {
+          // A feed with nothing today is settled without waiting for its
+          // items, since reading a day that doesn't exist is slow.
+          if (!days?.[currentDay]) settle(url)
           const keys = Object.entries(days ?? {})
             .filter(([, count]) => count)
             .map(([day]) => Number(day))
@@ -413,7 +418,8 @@ const App = () => {
 
   // History is done once every feed's days have been loaded. Today is loaded
   // by the item listeners.
-  const historyDone = feedUrlsRef.current.every(url => {
+  const historyUrls = historyFeeds ?? feedUrlsRef.current
+  const historyDone = historyUrls.every(url => {
     const loaded = loadedDaysRef.current[url]
     return feedDays[url]?.every(d => d === currentDay || loaded?.has(d))
   })
@@ -422,14 +428,44 @@ const App = () => {
   const fetchingRef = useRef(false)
 
   // Loads history in rounds, fetching the newest day that hasn't been loaded
-  // yet for every feed at once. The next round only starts when requested via
-  // requestMoreHistory.
+  // yet for each of the history feeds at once. Each day counts as loaded as
+  // soon as it arrives, and the next round only starts when requested via
+  // requestMoreHistory once this one has finished.
   useEffect(() => {
     if (!hostFeedsProcessed || !feedsLoaded || !pendingHistoryRequest) return
-    if (historyDone || fetchingRef.current) return
+    if (fetchingRef.current) return
+
+    // There's nothing more to fetch, which the check for more items is told.
+    if (historyDone) {
+      setPendingHistoryRequest(false)
+      setHistoryDayLoaded(n => n + 1)
+      return
+    }
+
+    // The chain can be awaited but its then doesn't return a promise, so each
+    // day is fetched in an async function the round can wait for.
+    const fetchDay = async (url, dayToFetch) => {
+      const day = new Date(dayToFetch).toDateString()
+      logEvent("BG_REQUEST", {url, day})
+      try {
+        const dayItems = await user
+          .get([host, "feedItems"])
+          .next(url)
+          .next(dayToFetch)
+        const items = deserializeDayItems(dayItems)
+        logEvent("BG_RESPONSE", {
+          url,
+          day,
+          items: items ? Object.keys(items).length : null,
+        })
+        if (items) setFeeds(f => withDayItems(f, url, dayToFetch, items))
+      } finally {
+        setHistoryDayLoaded(n => n + 1)
+      }
+    }
 
     const requests = []
-    for (const url of feedUrlsRef.current) {
+    for (const url of historyUrls) {
       const loaded = (loadedDaysRef.current[url] ??= new Set())
       const dayToFetch = (feedDays[url] ?? []).find(
         d => d !== currentDay && !loaded.has(d),
@@ -437,31 +473,17 @@ const App = () => {
       if (!dayToFetch) continue
 
       loaded.add(dayToFetch)
-      const day = new Date(dayToFetch).toDateString()
-      logEvent("BG_REQUEST", {url, day})
-      const request = user
-        .get([host, "feedItems"])
-        .next(url)
-        .next(dayToFetch)
-        .then(dayItems => {
-          const items = deserializeDayItems(dayItems)
-          logEvent("BG_RESPONSE", {
-            url,
-            day,
-            items: items ? Object.keys(items).length : null,
-          })
-          if (items) setFeeds(f => withDayItems(f, url, dayToFetch, items))
-        })
-      requests.push(request)
+      requests.push(fetchDay(url, dayToFetch))
     }
 
     fetchingRef.current = true
+    // Auto-load 3 rounds before requiring scrollback to trigger more. The
+    // request is cleared as the round starts, so one made while it's fetching
+    // starts the next round.
+    if (historyRound > 1) setPendingHistoryRequest(false)
     Promise.allSettled(requests).then(() => {
       fetchingRef.current = false
       setHistoryRound(round => round + 1)
-      setHistoryDayLoaded(n => n + 1)
-      // Auto-load 3 rounds before requiring scrollback to trigger more
-      if (historyRound > 1) setPendingHistoryRequest(false)
     })
   }, [
     hostFeedsProcessed,
@@ -469,6 +491,7 @@ const App = () => {
     pendingHistoryRequest,
     historyRound,
     historyDone,
+    historyUrls,
     feedDays,
     currentDay,
     host,
@@ -494,7 +517,9 @@ const App = () => {
     if (items.length > 0) preloadItems(user, host, items)
   }, [feeds, host])
 
-  const requestMoreHistory = useCallback(() => {
+  // Loads more history for feedUrls, or for all feeds when it's null.
+  const requestMoreHistory = useCallback(feedUrls => {
+    setHistoryFeeds(feedUrls ?? null)
     setPendingHistoryRequest(true)
   }, [])
 
@@ -609,6 +634,8 @@ const App = () => {
       <CssBaseline />
       <GlobalStyles
         styles={theme => ({
+          // Long words and urls from feeds wrap rather than widen the page.
+          body: {overflowWrap: "break-word"},
           a: {color: theme.palette.text.secondary},
           blockquote: {
             borderLeft: `4px solid ${theme.palette.divider}`,

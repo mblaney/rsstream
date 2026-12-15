@@ -27,8 +27,8 @@ import {
 } from "../utils/userData.js"
 
 const contentSx = theme => ({
-  overflowWrap: "break-word",
   "& img, & video, & iframe": {maxWidth: "100%", height: "auto"},
+  "& table": {display: "block", overflowX: "auto"},
   "& pre": {
     overflowX: "auto",
     backgroundColor: theme.palette.action.hover,
@@ -228,6 +228,7 @@ const Item = ({
             variant="h6"
             sx={{
               ml: 1,
+              minWidth: 0,
               whiteSpace: "nowrap",
               overflow: "hidden",
               textOverflow: "ellipsis",

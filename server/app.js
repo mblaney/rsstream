@@ -666,6 +666,12 @@ app.post("/private/update-feed-limit", async (req, res) => {
   res.end()
 })
 
+// Media is served by the service worker, so a request that reaches here came
+// from a page without it.
+app.get("/media/{*ref}", (req, res) => {
+  res.status(404).end()
+})
+
 // Express 5 needs a named wildcard, and {*splat} also matches the root path.
 app.get("/{*splat}", (req, res) => {
   res.sendFile(path.join(dirname, "../browser/build/index.html"))

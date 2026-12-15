@@ -40,7 +40,7 @@ const Group = ({group, setGroup, highlight}) => {
         <ListItemText
           primary={
             <Typography variant="h6" component="div" sx={{display: "flex"}}>
-              <span style={{flexGrow: 1}}>
+              <span style={{flexGrow: 1, minWidth: 0}}>
                 {highlightText(group.name || "Untitled", highlight)}
               </span>
               <Typography
@@ -54,7 +54,7 @@ const Group = ({group, setGroup, highlight}) => {
           }
           secondary={
             <Typography component="div" sx={{display: "flex"}}>
-              <span style={{flexGrow: 1}}>
+              <span style={{flexGrow: 1, minWidth: 0}}>
                 {highlightText(
                   `${group.author ? `${group.author.replace(/^https?:\/\//, "")}: ` : ""}${group.text || ""}`,
                   highlight,

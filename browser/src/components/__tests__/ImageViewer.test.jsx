@@ -70,6 +70,22 @@ describe("ZoomableImage", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   })
 
+  it("shows the image as large as fits with a mouse, closing on a click", async () => {
+    const matchMedia = window.matchMedia
+    window.matchMedia = query => ({matches: query === "(pointer: fine)"})
+    try {
+      render(<ZoomableImage src="photo.png" alt="A photo" />)
+      await userEvent.click(screen.getByRole("img"))
+      const viewer = await screen.findByRole("dialog")
+      expect(viewer.querySelector("img").style.maxWidth).toBe("95vw")
+
+      fireEvent.click(viewer.querySelector("img"))
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    } finally {
+      window.matchMedia = matchMedia
+    }
+  })
+
   it("closes when tapped outside the image, or with the back gesture", async () => {
     render(<ZoomableImage src="photo.png" alt="A photo" />)
 

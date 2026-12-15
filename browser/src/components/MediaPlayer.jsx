@@ -11,7 +11,7 @@ import {usePlayer} from "./PinnedPlayer.jsx"
 import {useMediaMeta, useMediaUrl} from "../utils/useMediaUrl.js"
 import {usePreloadFailed} from "../utils/preloadMedia.js"
 import {formatTime, usePlayback} from "../utils/usePlayback.js"
-import {readTrack} from "../utils/userData.js"
+import {decryptTrack, trackId} from "../utils/userData.js"
 
 // Plays media in the item, used for video, and for audio when there's no
 // pinned player.
@@ -97,15 +97,29 @@ const MediaPlayer = ({
   const preloadFailed = usePreloadFailed(id)
   const pinned = kind === "audio" && player
 
+  // Listened for, so it shows where playing got up to, on any device.
   useEffect(() => {
     if (!dataKey) return
 
     let active = true
-    readTrack(user, dataKey, id)
-      .then(found => active && setTrack(found))
+    let tid = null
+    const chain = () => user.get("public").next("track").next(tid)
+    const handler = enc => {
+      decryptTrack(enc, dataKey)
+        .then(found => active && setTrack(found))
+        .catch(console.error)
+    }
+    trackId(dataKey, id)
+      .then(found => {
+        if (!active) return
+
+        tid = found
+        chain().on(handler, true)
+      })
       .catch(console.error)
     return () => {
       active = false
+      if (tid) chain().off(handler)
     }
   }, [user, dataKey, id])
 

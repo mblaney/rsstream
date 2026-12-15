@@ -194,14 +194,23 @@ export function itemMediaIds(item) {
 // A reader's track of audio and video is where they're up to in each, which
 // is synced across their devices. It's keyed like feeds, by an id that can't
 // be matched to the media without the data key.
-export async function readTrack(user, dataKey, mediaId) {
+export async function trackId(dataKey, mediaId) {
   const {epriv: id} = await SEA.work(dataKey.epriv, mediaId, 1)
+  return id
+}
+
+export async function readTrack(user, dataKey, mediaId) {
+  const id = await trackId(dataKey, mediaId)
   const enc = await user.get("public").next("track").next(id)
+  return decryptTrack(enc, dataKey)
+}
+
+export async function decryptTrack(enc, dataKey) {
   return enc?.ct ? SEA.decrypt(enc, dataKey) : null
 }
 
 export async function saveTrack(user, dataKey, mediaId, track) {
-  const {epriv: id} = await SEA.work(dataKey.epriv, mediaId, 1)
+  const id = await trackId(dataKey, mediaId)
   const enc = await SEA.encrypt(track, dataKey)
   await user.get("public").next("track").next(id).put(enc)
 }
